@@ -154,6 +154,49 @@ test("relay_error room-full pauses reconnect and wake recovers after close", asy
   await relay.close();
 });
 
+test("wake cancels stalled in-flight WebSocket handshake and rejoins fast", async () => {
+  const net = await import("node:net");
+  const relay = await startMockRelay(() => null);
+  const relayPort = Number(new URL(relay.url).port);
+  let stall = false;
+  const active = new Set();
+  const fwd = net.createServer((client) => {
+    active.add(client);
+    client.on("close", () => active.delete(client));
+    if (stall) {
+      client.on("error", () => {});
+      return;
+    }
+    const up = net.connect(relayPort, "127.0.0.1");
+    active.add(up);
+    up.on("close", () => active.delete(up));
+    client.pipe(up);
+    up.pipe(client);
+    client.on("error", () => up.destroy());
+    up.on("error", () => client.destroy());
+  });
+  await new Promise((r) => fwd.listen(0, "127.0.0.1", r));
+  const fwdPort = fwd.address().port;
+  const cfg = new NamespaceConfig("org.example.js-stall/v1");
+  const sec = RoomSecret.generate();
+  const room = await Room.connect({ wsUrl: `ws://127.0.0.1:${fwdPort}/ws`, config: cfg, secret: sec, ipPrivacy: "ws_only" });
+  stall = true;
+  for (const s of Array.from(active)) s.destroy();
+  await new Promise((r) => setTimeout(r, 900));
+  stall = false;
+  const t0 = Date.now();
+  const rejoinedP = waitForEvent(room, (e) => e.type === "connection_status" && e.status.state === "joined", 2500);
+  await room.wake();
+  await rejoinedP;
+  assert.ok(Date.now() - t0 < 2500);
+  room.close();
+  sec.dispose();
+  cfg.dispose();
+  for (const s of Array.from(active)) s.destroy();
+  await new Promise((r) => fwd.close(r));
+  await relay.close();
+});
+
 test("mailbox cursors, replay gap, shared origin token provider, and turn provider", async () => {
   const origin = "https://app.example";
   let mintCount = 0;

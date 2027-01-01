@@ -251,6 +251,10 @@ export class Room implements AsyncIterable<RoomEvent> {
   private readonly openSockets = new Map<number, WsLike>();
   private readonly socketOpenedAt = new Map<number, number>();
   private readonly connectingEndpoints = new Set<number>();
+  private readonly connectGens = new Map<number, number>();
+  private readonly connectingAborts = new Map<number, () => void>();
+  private nextConnectGen = 1;
+  private readonly peerPcGens = new Map<string, number>();
   private readonly reconnectTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly reconnectAttempts = new Map<number, number>();
   private readonly fatalEndpoints = new Set<number>();
@@ -395,11 +399,19 @@ export class Room implements AsyncIterable<RoomEvent> {
     this.reconnectTimers.set(idx, timer);
   }
 
-  private async openSocketForEndpoint(idx: number, ep: RoomEndpoint): Promise<WsLike> {
+  private allocConnectGen(idx: number): number {
+    const g = this.nextConnectGen++;
+    this.connectGens.set(idx, g);
+    return g;
+  }
+
+  private async openSocketForEndpoint(idx: number, ep: RoomEndpoint, gen: number): Promise<WsLike> {
     const roomId = this.roomId;
     const peerId = this.peerId;
+    const isStale = () => this.closed || this.fatalEndpoints.has(idx) || this.connectGens.get(idx) !== gen;
     if (this.isNodeRuntime) {
       const { default: WebSocketImpl } = await import("ws");
+      if (isStale()) throw new Error("connect superseded");
       const headers: Record<string, string> = {};
       if (ep.hostHeader) headers["Host"] = ep.hostHeader;
       if (ep.originHeader) headers["Origin"] = ep.originHeader;
@@ -407,17 +419,27 @@ export class Room implements AsyncIterable<RoomEvent> {
       let wsOpts: Record<string, unknown> = {
         headers,
         maxPayload: 1_048_576,
-        handshakeTimeout: 30_000,
+        handshakeTimeout: 10_000,
       };
       if (ep.proxy) {
         const parsed = new URL(ep.wsUrl);
         const useTls = parsed.protocol === "wss:";
         const port = Number(parsed.port || (useTls ? "443" : "80"));
+        let cancelled = false;
+        const preAbort = () => {
+          cancelled = true;
+        };
+        this.connectingAborts.set(idx, preAbort);
         const sock = await openProxiedSocket(parsed.hostname, port, useTls, ep.proxy);
+        if (this.connectingAborts.get(idx) === preAbort) this.connectingAborts.delete(idx);
+        if (cancelled || isStale()) {
+          try { sock.destroy(); } catch {}
+          throw new Error("connect superseded");
+        }
         wsOpts = {
           headers,
           maxPayload: 1_048_576,
-          handshakeTimeout: 30_000,
+          handshakeTimeout: 10_000,
           createConnection: () => sock,
         };
       }
@@ -427,8 +449,30 @@ export class Room implements AsyncIterable<RoomEvent> {
         close: () => ws.close(),
       };
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const doneErr = (e: unknown) => {
+          if (settled) return;
+          settled = true;
+          if (this.connectingAborts.get(idx) === abortFn) this.connectingAborts.delete(idx);
+          reject(e);
+        };
+        const abortFn = () => {
+          try { ws.terminate(); } catch { try { ws.close(); } catch {} }
+          doneErr(new Error("connect cancelled"));
+        };
+        this.connectingAborts.set(idx, abortFn);
+        if (isStale()) {
+          abortFn();
+          return;
+        }
         ws.once("open", () => {
-          if (this.closed || this.fatalEndpoints.has(idx) || this.openSockets.has(idx)) {
+          if (settled) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          settled = true;
+          if (this.connectingAborts.get(idx) === abortFn) this.connectingAborts.delete(idx);
+          if (isStale() || this.openSockets.has(idx)) {
             try { ws.close(); } catch {}
             resolve();
             return;
@@ -443,7 +487,7 @@ export class Room implements AsyncIterable<RoomEvent> {
           wsObj.send(JSON.stringify({ t: "join", room: roomId, peer: peerId }));
           resolve();
         });
-        ws.once("error", reject);
+        ws.once("error", doneErr);
       });
       return wsObj;
     } else {
@@ -453,8 +497,30 @@ export class Room implements AsyncIterable<RoomEvent> {
         close: () => ws.close(),
       };
       await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const doneErr = (e: unknown) => {
+          if (settled) return;
+          settled = true;
+          if (this.connectingAborts.get(idx) === abortFn) this.connectingAborts.delete(idx);
+          reject(e);
+        };
+        const abortFn = () => {
+          try { ws.close(); } catch {}
+          doneErr(new Error("connect cancelled"));
+        };
+        this.connectingAborts.set(idx, abortFn);
+        if (isStale()) {
+          abortFn();
+          return;
+        }
         ws.onopen = () => {
-          if (this.closed || this.fatalEndpoints.has(idx) || this.openSockets.has(idx)) {
+          if (settled) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          settled = true;
+          if (this.connectingAborts.get(idx) === abortFn) this.connectingAborts.delete(idx);
+          if (isStale() || this.openSockets.has(idx)) {
             try { ws.close(); } catch {}
             resolve();
             return;
@@ -468,7 +534,7 @@ export class Room implements AsyncIterable<RoomEvent> {
           wsObj.send(JSON.stringify({ t: "join", room: roomId, peer: peerId }));
           resolve();
         };
-        ws.onerror = (e) => reject(e);
+        ws.onerror = doneErr;
       });
       return wsObj;
     }
@@ -486,13 +552,16 @@ export class Room implements AsyncIterable<RoomEvent> {
     const ep = this.resolvedEndpoints[idx];
     if (!ep) return;
     this.connectingEndpoints.add(idx);
+    const gen = this.allocConnectGen(idx);
     try {
-      await this.openSocketForEndpoint(idx, ep);
+      await this.openSocketForEndpoint(idx, ep, gen);
+      if (this.connectGens.get(idx) !== gen) return;
       this.connectingEndpoints.delete(idx);
       if (this.openSockets.has(idx) && !this.closed && !this.fatalEndpoints.has(idx)) {
         this.emitJoinedStatus();
       }
     } catch {
+      if (this.connectGens.get(idx) !== gen) return;
       this.connectingEndpoints.delete(idx);
       if (!this.closed && this.autoReconnect && !this.fatalEndpoints.has(idx) && !this.openSockets.has(idx)) {
         this.scheduleReconnect(idx);
@@ -539,8 +608,15 @@ export class Room implements AsyncIterable<RoomEvent> {
           clearTimeout(t);
           this.reconnectTimers.delete(idx);
         }
+        const abort = this.connectingAborts.get(idx);
+        this.connectingAborts.delete(idx);
+        this.allocConnectGen(idx);
+        this.connectingEndpoints.delete(idx);
+        if (abort) {
+          try { abort(); } catch {}
+        }
         this.reconnectAttempts.set(idx, 0);
-        await this.attemptReconnectEndpoint(idx);
+        void this.attemptReconnectEndpoint(idx);
       }
     }
   }
@@ -770,10 +846,13 @@ export class Room implements AsyncIterable<RoomEvent> {
 
     const connectOne = async (idx: number, ep: RoomEndpoint): Promise<void> => {
       room.connectingEndpoints.add(idx);
+      const gen = room.allocConnectGen(idx);
       try {
-        await room.openSocketForEndpoint(idx, ep);
+        await room.openSocketForEndpoint(idx, ep, gen);
       } finally {
-        room.connectingEndpoints.delete(idx);
+        if (room.connectGens.get(idx) === gen) {
+          room.connectingEndpoints.delete(idx);
+        }
       }
     };
 
@@ -1131,6 +1210,11 @@ export class Room implements AsyncIterable<RoomEvent> {
     if (this.pingTimer) clearInterval(this.pingTimer);
     for (const t of this.reconnectTimers.values()) clearTimeout(t);
     this.reconnectTimers.clear();
+    for (const abort of this.connectingAborts.values()) {
+      try { abort(); } catch {}
+    }
+    this.connectingAborts.clear();
+    this.connectingEndpoints.clear();
     this.peerTransports.clear();
     this.peerFingerprints.clear();
     this.peerKeys.clear();
@@ -1138,6 +1222,7 @@ export class Room implements AsyncIterable<RoomEvent> {
       adapter.close();
     }
     this.peers.clear();
+    this.peerPcGens.clear();
     const leaveFrame = JSON.stringify({ t: "leave" });
     for (const s of this.openSockets.values()) {
       try {
@@ -1211,14 +1296,14 @@ export class Room implements AsyncIterable<RoomEvent> {
   }
 
   private dispatchBatch(cmds: WasmRoomCommand[]): void {
-    const promote: string[] = [];
+    const trustUpdates: Array<[string, boolean]> = [];
     for (const cmd of cmds) {
       try {
-        this.dispatch(cmd, promote);
+        this.dispatch(cmd, trustUpdates);
       } catch {}
     }
-    for (const pid of promote) {
-      this.feed({ type: "set_peer_direct_trust", peer_id: pid, trusted: true });
+    for (const [pid, trusted] of trustUpdates) {
+      this.feed({ type: "set_peer_direct_trust", peer_id: pid, trusted });
     }
   }
 
@@ -1236,7 +1321,7 @@ export class Room implements AsyncIterable<RoomEvent> {
     }
   }
 
-  private dispatch(cmd: WasmRoomCommand, promote: string[]): void {
+  private dispatch(cmd: WasmRoomCommand, trustUpdates: Array<[string, boolean]>): void {
     switch (cmd.type) {
       case "send_ws_signal": {
         let payloadVal: unknown = cmd.payload;
@@ -1262,6 +1347,13 @@ export class Room implements AsyncIterable<RoomEvent> {
       case "create_peer_connection": {
         if (!this.rtcFactory || !cmd.peer_id) break;
         const pid = cmd.peer_id;
+        const old = this.peers.get(pid);
+        if (old) {
+          this.peers.delete(pid);
+          try { old.close(); } catch {}
+        }
+        const pcGen = (this.peerPcGens.get(pid) ?? 0) + 1;
+        this.peerPcGens.set(pid, pcGen);
         const adapter = this.rtcFactory({
           peerId: pid,
           channelLabel: cmd.channel_label ?? "",
@@ -1269,23 +1361,25 @@ export class Room implements AsyncIterable<RoomEvent> {
           iceRestart: Boolean(cmd.ice_restart),
           iceServers: this.iceServers,
         });
-        adapter.onLocalOffer((sdp) => this.feed({ type: "local_offer", peer_id: pid, sdp }));
-        adapter.onLocalAnswer((sdp) => this.feed({ type: "local_answer", peer_id: pid, sdp }));
-        adapter.onLocalIceCandidate((c) =>
+        const active = () => this.peerPcGens.get(pid) === pcGen && this.peers.get(pid) === adapter;
+        adapter.onLocalOffer((sdp) => { if (active()) this.feed({ type: "local_offer", peer_id: pid, sdp }); });
+        adapter.onLocalAnswer((sdp) => { if (active()) this.feed({ type: "local_answer", peer_id: pid, sdp }); });
+        adapter.onLocalIceCandidate((c) => {
+          if (!active()) return;
           this.feed({
             type: "local_ice_candidate",
             peer_id: pid,
             candidate: c ? c.candidate : null,
             sdp_mid: c?.sdpMid ?? null,
             sdp_mline_index: c?.sdpMLineIndex ?? null,
-          }),
-        );
-        adapter.onDcOpen(() => this.feed({ type: "dc_open", peer_id: pid }));
-        adapter.onDcClosed(() => this.feed({ type: "dc_closed", peer_id: pid }));
-        adapter.onDcText((text) => this.feed({ type: "dc_text", from: pid, text }));
-        adapter.onDcBinary((data) =>
-          this.feed({ type: "dc_binary", from: pid, data_b64: bytesToBase64(data) }),
-        );
+          });
+        });
+        adapter.onDcOpen(() => { if (active()) this.feed({ type: "dc_open", peer_id: pid }); });
+        adapter.onDcClosed(() => { if (active()) this.feed({ type: "dc_closed", peer_id: pid }); });
+        adapter.onDcText((text) => { if (active()) this.feed({ type: "dc_text", from: pid, text }); });
+        adapter.onDcBinary((data) => {
+          if (active()) this.feed({ type: "dc_binary", from: pid, data_b64: bytesToBase64(data) });
+        });
         this.peers.set(pid, adapter);
         break;
       }
@@ -1326,9 +1420,11 @@ export class Room implements AsyncIterable<RoomEvent> {
         break;
       }
       case "close_peer_connection": {
-        const a = this.peers.get(cmd.peer_id!);
+        const pid = cmd.peer_id!;
+        this.peerPcGens.set(pid, (this.peerPcGens.get(pid) ?? 0) + 1);
+        const a = this.peers.get(pid);
         if (a) {
-          this.peers.delete(cmd.peer_id!);
+          this.peers.delete(pid);
           a.close();
         }
         break;
@@ -1347,13 +1443,13 @@ export class Room implements AsyncIterable<RoomEvent> {
         }
         this.emit({ type: "peer_verified", peerId: pid, identity, publicKeys, delegation });
         this.refreshPeerTransport(pid);
+        let trusted = false;
         if (this.allowsDirect) {
           try {
-            if (this.allowsDirect(pid, identity) === true) {
-              promote.push(pid);
-            }
+            trusted = this.allowsDirect(pid, identity) === true;
           } catch {}
         }
+        trustUpdates.push([pid, trusted]);
         break;
       }
       case "emit_identity_revoked": {
@@ -1379,6 +1475,7 @@ export class Room implements AsyncIterable<RoomEvent> {
         break;
       }
       case "emit_peer_left":
+        this.peerPcGens.set(cmd.peer_id!, (this.peerPcGens.get(cmd.peer_id!) ?? 0) + 1);
         this.peerTransports.delete(cmd.peer_id!);
         this.peerFingerprints.delete(cmd.peer_id!);
         this.peerKeys.delete(cmd.peer_id!);

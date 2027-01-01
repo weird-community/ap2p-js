@@ -211,6 +211,7 @@ export interface RoomLimitsOptions {
   max_json_depth?: number;
   max_frame_bytes?: number;
   restart_cooldown_ms?: number;
+  dc_open_timeout_ms?: number;
   skey_rotate_frames?: number;
   skey_rotate_age_ms?: number;
   cover_traffic?: {

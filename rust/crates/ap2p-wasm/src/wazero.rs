@@ -368,16 +368,19 @@ pub extern "C" fn ap2p_invoke(req_id: u32) -> u32 {
     guard.buffers.alloc(bytes)
 }
 
+#[inline(never)]
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("missing string arg '{key}'"))
 }
 
+#[inline(never)]
 fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+#[inline(never)]
 fn req_u32(args: &Value, key: &str) -> Result<u32, String> {
     args.get(key)
         .and_then(Value::as_u64)
@@ -385,12 +388,14 @@ fn req_u32(args: &Value, key: &str) -> Result<u32, String> {
         .and_then(|v| u32::try_from(v).map_err(|_| format!("arg '{key}' out of u32 range")))
 }
 
+#[inline(never)]
 fn req_u64(args: &Value, key: &str) -> Result<u64, String> {
     args.get(key)
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("missing u64 arg '{key}'"))
 }
 
+#[inline(never)]
 fn opt_str_strict<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -399,6 +404,7 @@ fn opt_str_strict<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, Str
     }
 }
 
+#[inline(never)]
 fn opt_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -409,6 +415,7 @@ fn opt_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
+#[inline(never)]
 fn opt_u32(args: &Value, key: &str) -> Result<Option<u32>, String> {
     match opt_u64(args, key)? {
         None => Ok(None),
@@ -418,12 +425,14 @@ fn opt_u32(args: &Value, key: &str) -> Result<Option<u32>, String> {
     }
 }
 
+#[inline(never)]
 fn req_bool(args: &Value, key: &str) -> Result<bool, String> {
     args.get(key)
         .and_then(Value::as_bool)
         .ok_or_else(|| format!("missing bool arg '{key}'"))
 }
 
+#[inline(never)]
 fn req_bytes(args: &Value, key: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     let s = req_str(args, key)?;
     STANDARD
@@ -433,9 +442,19 @@ fn req_bytes(args: &Value, key: &str) -> Result<Zeroizing<Vec<u8>>, String> {
 }
 
 fn exact<const N: usize>(bytes: &[u8], label: &str) -> Result<[u8; N], String> {
-    bytes
-        .try_into()
-        .map_err(|_| format!("{label} must be exactly {N} bytes"))
+    exact_check(bytes, N, label)?;
+    let mut out = [0u8; N];
+    out.copy_from_slice(bytes);
+    Ok(out)
+}
+
+#[inline(never)]
+fn exact_check(bytes: &[u8], n: usize, label: &str) -> Result<(), String> {
+    if bytes.len() == n {
+        Ok(())
+    } else {
+        Err(format!("{label} must be exactly {n} bytes"))
+    }
 }
 
 fn b64(bytes: &[u8]) -> Value {
@@ -868,8 +887,47 @@ fn core_peer_err(e: CoreError, peer_id: &str) -> String {
 }
 
 #[inline(never)]
+fn dep_val(bucket: String, mailbox_room_id: String, blob: Vec<u8>) -> Value {
+    make_obj(&mut [
+        ("bucket", Value::String(bucket)),
+        ("mailbox_room_id", Value::String(mailbox_room_id)),
+        ("blob_b64", b64(&blob)),
+    ])
+}
+
+#[inline(never)]
+fn export_val(blob: Vec<u8>, generation: u64, save_token: [u8; 16]) -> Value {
+    make_obj(&mut [
+        ("blob_b64", b64(&blob)),
+        ("generation", Value::Number(generation.into())),
+        ("save_token_b64", b64(&save_token)),
+    ])
+}
+
+#[inline(never)]
+fn target_val(bucket: String, mailbox_room_id: String, after_seq: String) -> Value {
+    make_obj(&mut [
+        ("bucket", Value::String(bucket)),
+        ("mailbox_room_id", Value::String(mailbox_room_id)),
+        ("after_seq", Value::String(after_seq)),
+    ])
+}
+
+#[inline(never)]
+fn open_outcome_val(o: OpenOutcome) -> Value {
+    match o {
+        OpenOutcome::Opened(pt) => make_obj(&mut [
+            ("status", Value::String("opened".to_string())),
+            ("plaintext_b64", b64(&pt)),
+        ]),
+        OpenOutcome::Again => make_obj(&mut [("status", Value::String("again".to_string()))]),
+        OpenOutcome::Drop => make_obj(&mut [("status", Value::String("drop".to_string()))]),
+    }
+}
+
+#[inline(never)]
 fn handle_json(id: u32) -> Value {
-    json!({ "handle": id })
+    make_obj(&mut [("handle", Value::Number(id.into()))])
 }
 
 #[inline(never)]
@@ -1461,16 +1519,10 @@ fn dispatch_session(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
                 _ => get_session(h, sh)?.is_delegation_valid(now, None),
             };
             if !valid {
-                return Ok(json!({ "status": "drop" }));
+                return Ok(open_outcome_val(OpenOutcome::Drop));
             }
             let s = get_session_mut(h, sh)?;
-            Ok(match s.open(&env, rng) {
-                OpenOutcome::Opened(pt) => {
-                    json!({ "status": "opened", "plaintext_b64": STANDARD.encode(pt) })
-                }
-                OpenOutcome::Again => json!({ "status": "again" }),
-                OpenOutcome::Drop => json!({ "status": "drop" }),
-            })
+            Ok(open_outcome_val(s.open(&env, rng)))
         }
 
         "peer_delegation_valid" => {
@@ -1493,13 +1545,7 @@ fn dispatch_session(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
                 auth_encap: exact(&req_bytes(a, "auth_encap")?, "auth_encap")?,
             };
             let s = get_session_mut(h, req_u32(a, "handle")?)?;
-            Ok(match s.open_with_seeds(&env, &seeds) {
-                OpenOutcome::Opened(pt) => {
-                    json!({ "status": "opened", "plaintext_b64": STANDARD.encode(pt) })
-                }
-                OpenOutcome::Again => json!({ "status": "again" }),
-                OpenOutcome::Drop => json!({ "status": "drop" }),
-            })
+            Ok(open_outcome_val(s.open_with_seeds(&env, &seeds)))
         }
 
         "matches_header_tag" => {
@@ -1553,11 +1599,7 @@ fn dispatch_session(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             };
             h.items.insert(gh, Handle::Guard(g));
             let (blob, generation, save_token) = res?;
-            Ok(json!({
-                "blob_b64": STANDARD.encode(blob),
-                "generation": generation,
-                "save_token_b64": STANDARD.encode(save_token),
-            }))
+            Ok(export_val(blob, generation, save_token))
         }
 
         "export_sealed_deterministic" => {
@@ -1580,11 +1622,7 @@ fn dispatch_session(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             };
             h.items.insert(gh, Handle::Guard(g));
             let (blob, generation, out_tok) = res?;
-            Ok(json!({
-                "blob_b64": STANDARD.encode(blob),
-                "generation": generation,
-                "save_token_b64": STANDARD.encode(out_tok),
-            }))
+            Ok(export_val(blob, generation, out_tok))
         }
 
         "import_sealed" => {
@@ -1601,7 +1639,10 @@ fn dispatch_session(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
                 .map_err(d_core)?;
             let sh = h.insert(Handle::Session(s));
             let gh = h.insert(Handle::Guard(g));
-            Ok(json!({ "session": sh, "guard": gh }))
+            Ok(make_obj(&mut [
+                ("session", Value::Number(sh.into())),
+                ("guard", Value::Number(gh.into())),
+            ]))
         }
 
         _ => Err(format!("unknown op: session_{sub}")),
@@ -1914,11 +1955,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             let dep = m
                 .build_deposit(now_s, inner, rng)
                 .map_err(d_core)?;
-            Ok(json!({
-                "bucket": dep.bucket,
-                "mailbox_room_id": dep.mailbox_room_id,
-                "blob_b64": STANDARD.encode(dep.blob),
-            }))
+            Ok(dep_val(dep.bucket, dep.mailbox_room_id, dep.blob))
         }
 
         "build_deposit_with_iv" => {
@@ -1931,11 +1968,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             let dep = m
                 .build_deposit_with_iv(now_s, inner, &iv)
                 .map_err(d_core)?;
-            Ok(json!({
-                "bucket": dep.bucket,
-                "mailbox_room_id": dep.mailbox_room_id,
-                "blob_b64": STANDARD.encode(dep.blob),
-            }))
+            Ok(dep_val(dep.bucket, dep.mailbox_room_id, dep.blob))
         }
 
         "build_revocation_deposit" => {
@@ -1948,11 +1981,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             let dep = m
                 .build_revocation_deposit(now_s, &tomb, rng)
                 .map_err(d_core)?;
-            Ok(json!({
-                "bucket": dep.bucket,
-                "mailbox_room_id": dep.mailbox_room_id,
-                "blob_b64": STANDARD.encode(dep.blob),
-            }))
+            Ok(dep_val(dep.bucket, dep.mailbox_room_id, dep.blob))
         }
 
         "poll_targets" => {
@@ -1963,13 +1992,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             let targets: Vec<Value> = m
                 .poll_targets(now_s)
                 .into_iter()
-                .map(|t| {
-                    json!({
-                        "bucket": t.bucket,
-                        "mailbox_room_id": t.mailbox_room_id,
-                        "after_seq": t.after_seq,
-                    })
-                })
+                .map(|t| target_val(t.bucket, t.mailbox_room_id, t.after_seq))
                 .collect();
             Ok(Value::Array(targets))
         }
@@ -1983,13 +2006,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             let targets: Vec<Value> = m
                 .poll_targets_for(endpoint_id, now_s)
                 .into_iter()
-                .map(|t| {
-                    json!({
-                        "bucket": t.bucket,
-                        "mailbox_room_id": t.mailbox_room_id,
-                        "after_seq": t.after_seq,
-                    })
-                })
+                .map(|t| target_val(t.bucket, t.mailbox_room_id, t.after_seq))
                 .collect();
             Ok(Value::Array(targets))
         }
@@ -3184,11 +3201,11 @@ fn dispatch_misc(
             let Some(Handle::MediaEpochKey(k)) = h.items.get(&req_u32(a, "handle")?) else {
                 return Err(inv_handle("media epoch key"));
             };
-            Ok(json!({
-                "epoch_b64": STANDARD.encode(k.epoch()),
-                "gen": k.gen(),
-                "sender_peer_id": k.sender_peer_id(),
-            }))
+            Ok(make_obj(&mut [
+                ("epoch_b64", b64(&k.epoch())),
+                ("gen", Value::Number(k.gen().into())),
+                ("sender_peer_id", Value::String(k.sender_peer_id().to_string())),
+            ]))
         }
 
         "media_key_derive_step" => {
@@ -3199,11 +3216,11 @@ fn dispatch_misc(
                 return Err(inv_handle("media epoch key"));
             };
             let d = k.derive_step_key(step, slot).map_err(d_core)?;
-            Ok(json!({
-                "kid_hex": format_u64_hex(d.kid()),
-                "key_b64": STANDARD.encode(d.key()),
-                "salt_b64": STANDARD.encode(d.salt()),
-            }))
+            Ok(make_obj(&mut [
+                ("kid_hex", Value::String(format_u64_hex(d.kid()))),
+                ("key_b64", b64(d.key())),
+                ("salt_b64", b64(d.salt())),
+            ]))
         }
 
         "cidv1_raw_from_bytes" => Ok(b64(&cidv1_raw_from_bytes(&req_bytes(a, "data")?))),
@@ -3243,14 +3260,14 @@ fn dispatch_misc(
             let Some(f) = decode_ap2f_frame(&req_bytes(a, "bytes")?) else {
                 return Ok(Value::Null);
             };
-            Ok(json!({
-                "kind": f.kind as u8,
-                "transfer_id_b64": STANDARD.encode(f.transfer_id),
-                "index": f.index,
-                "total": f.total,
-                "target_peer": f.target_peer,
-                "body_b64": STANDARD.encode(f.body),
-            }))
+            Ok(make_obj(&mut [
+                ("kind", Value::Number((f.kind as u8).into())),
+                ("transfer_id_b64", b64(&f.transfer_id)),
+                ("index", Value::Number(f.index.into())),
+                ("total", Value::Number(f.total.into())),
+                ("target_peer", opt_s(f.target_peer)),
+                ("body_b64", b64(&f.body)),
+            ]))
         }
 
         "guard_noop_ref" => {
