@@ -1,0 +1,25 @@
+[package]
+name = "ap2p-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly (wasm-bindgen) bindings for ap2p-core"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["bindgen"]
+bindgen = ["dep:wasm-bindgen", "dep:js-sys"]
+wazero = []
+
+[dependencies]
+ap2p-core = { path = "../ap2p-core" }
+base64 = "0.22"
+hkdf = { version = "0.12", default-features = false }
+js-sys = { version = "0.3", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", default-features = false }
+wasm-bindgen = { version = "=0.2.100", optional = true }
+zeroize = "1.8"

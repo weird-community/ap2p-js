@@ -1,0 +1,53 @@
+{
+  "name": "ap2p-js",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "TypeScript/ESM SDK for white-label AP2P E2E v1 backed by ap2p-wasm (zero external JS crypto dependencies)",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "wasm",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "ws": "8.23.1"
+  },
+  "peerDependencies": {
+    "@automerge/automerge": ">=2.0.0",
+    "y-protocols": ">=1.0.0",
+    "yjs": ">=13.6.0"
+  },
+  "peerDependenciesMeta": {
+    "@automerge/automerge": {
+      "optional": true
+    },
+    "y-protocols": {
+      "optional": true
+    },
+    "yjs": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@automerge/automerge": "^3.6.0",
+    "@types/node": "22.10.2",
+    "@types/ws": "8.5.13",
+    "typescript": "5.7.3",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
+  }
+}
