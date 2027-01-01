@@ -19,6 +19,7 @@ export {
   sanitizeAndValidateSdp,
   bytesToBase64,
   base64ToBytes,
+  PeerNotFoundError,
 } from "./crypto.js";
 export type { OpenOutcome } from "./crypto.js";
 export {
@@ -32,8 +33,24 @@ export {
 } from "./invite.js";
 export type { InviteData } from "./invite.js";
 export { WebCryptoCustody, FileCustody, MemoryKeyValueStore } from "./custody.js";
-export { MailboxClient } from "./mailbox.js";
-export type { MailboxClientOptions, MailboxEndpoint } from "./mailbox.js";
+export {
+  MailboxClient,
+  MailboxToken,
+  OpenMintMailboxTokenProvider,
+  CustomMailboxTokenProvider,
+} from "./mailbox.js";
+export type {
+  MailboxClientOptions,
+  MailboxEndpoint,
+  MailboxTokenProvider,
+  OpenMintMailboxTokenProviderOptions,
+  CustomMailboxTokenProviderOptions,
+  MailboxEnvelope,
+  MailboxReplayOptions,
+  MailboxReplayPage,
+} from "./mailbox.js";
+export { TurnCredentialsProvider } from "./turn.js";
+export type { TurnCredentialsProviderOptions, TurnIceServer } from "./turn.js";
 export {
   PinClient,
   PinBlobStore,
@@ -127,6 +144,10 @@ export type {
   RtcPeerAdapter,
   RtcFactory,
   RoomEvent,
+  RoomConnectionStatus,
+  PeerPublicKeys,
+  PeerIdentityInfo,
+  PeerTransport,
   RoomLimitsOptions,
   CoverSchedule,
   CoverTrafficOptions,

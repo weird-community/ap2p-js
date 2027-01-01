@@ -113,13 +113,44 @@ export type RtcFactory = (opts: {
   iceServers: RTCIceServer[];
 }) => RtcPeerAdapter;
 
+export interface PeerPublicKeys {
+  ed25519: Uint8Array;
+  mldsa65: Uint8Array;
+  rootEd25519?: Uint8Array;
+  rootMldsa65?: Uint8Array;
+  ed25519Base64Url: string;
+  mldsa65Base64Url: string;
+  rootEd25519Base64Url?: string;
+  rootMldsa65Base64Url?: string;
+  effectiveEd25519: Uint8Array;
+  effectiveMldsa65: Uint8Array;
+}
+
+export interface PeerIdentityInfo {
+  fingerprint: Fingerprint;
+  publicKeys: PeerPublicKeys;
+  delegation: PeerDelegationInfo | null;
+}
+
+export type PeerTransport = "signaling" | "relayed_rtc" | "direct_rtc";
+
+export type RoomConnectionStatus =
+  | { state: "connecting" }
+  | { state: "joined"; activeEndpoints: number; totalEndpoints: number }
+  | { state: "reconnecting"; attempt: number }
+  | { state: "closed"; reason: string };
+
 export type RoomEvent =
   | {
       type: "peer_verified";
       peerId: string;
       identity: Fingerprint | null;
+      publicKeys?: PeerPublicKeys | null;
       delegation?: PeerDelegationInfo | null;
     }
+  | { type: "peer_transport_changed"; peerId: string; transport: PeerTransport }
+  | { type: "connection_status"; status: RoomConnectionStatus }
+  | { type: "relay_error"; code: string; message?: string; endpointIndex: number }
   | { type: "identity_revoked"; root: Fingerprint; tombstone: RevocationTombstone }
   | { type: "self_delegation_invalid"; reason: string }
   | { type: "peer_left"; peerId: string }

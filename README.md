@@ -24,6 +24,7 @@ TypeScript/ESM SDK for the white-label AP2P E2E v1 protocol, powered by the
 - **Opt-in cover traffic:** `coverTraffic` (`"steady"` or `"poisson"`) emits padded AEAD-encrypted chaff frames driven by room ticks.
 - **Multi-device delegation & revocation:** root `HybridIdentity` issues `DelegationCert`s via `issueDelegationCert`, computes `pairingSafetyNumber`, and broadcasts `RevocationTombstone`s tracked by `RevocationStore`.
 - **Post-quantum E2E media (`SFrame`):** RFC 9605 `AES_256_GCM_SHA512_128` via `MediaEpochKey`, `SFrameSender`, `SFrameReceiver`, `MediaTransformController` (WebRTC Encoded Transform worker), and `RoomMediaSession`.
+- **Full SDK parity:** pairwise unicast (`sendJsonTo` / `sendBinaryTo` / `sendBlob` throwing `PeerNotFoundError`), raw key-seed import (`HybridIdentity.fromKeySeeds`), verified peer keys and transport status (`peerPublicKeys`, `peerIdentity`, `peerTransport`), auto-reconnect with `wake()` and `relay_error`, persistent mailbox cursors / `pollMessages` / paged `replay` / shared `OpenMintMailboxTokenProvider`, `64 MiB` default stream ceiling, and `TurnCredentialsProvider`.
 
 ## Quick Start
 

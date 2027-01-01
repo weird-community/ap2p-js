@@ -57,6 +57,7 @@ use ap2p_core::sender_key::{
 use ap2p_core::session::{
     BeginSeeds, OpenOutcome, PrivateBundle, PublicBundle, Session, TurnSeeds,
 };
+use ap2p_core::CoreError;
 use ap2p_core::MailboxEngine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -68,6 +69,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 fn js_err(msg: impl std::fmt::Display) -> JsError {
     JsError::new(&msg.to_string())
+}
+
+fn core_peer_js_err(e: CoreError, peer_id: &str) -> JsError {
+    match e {
+        CoreError::PeerNotVerified => JsError::new(&format!("PEER_NOT_FOUND:{peer_id}")),
+        other => JsError::new(&other.to_string()),
+    }
 }
 
 fn exact_bytes<const N: usize>(slice: &[u8], label: &str) -> Result<[u8; N], JsError> {
@@ -727,6 +735,27 @@ impl WasmHybridIdentity {
     ) -> Result<WasmHybridIdentity, JsError> {
         Ok(Self {
             inner: HybridIdentity::from_seed_b64url(seed_b64url, &cfg.inner).map_err(js_err)?,
+        })
+    }
+
+    pub fn from_key_seeds(
+        ed_seed: &[u8],
+        mldsa_seed: &[u8],
+    ) -> Result<WasmHybridIdentity, JsError> {
+        let ed: Zeroizing<[u8; 32]> = Zeroizing::new(exact_bytes(ed_seed, "ed25519 seed")?);
+        let ml: Zeroizing<[u8; 32]> = Zeroizing::new(exact_bytes(mldsa_seed, "mldsa65 seed")?);
+        Ok(Self {
+            inner: HybridIdentity::from_key_seeds(&ed, &ml).map_err(js_err)?,
+        })
+    }
+
+    pub fn from_key_seeds_b64url(
+        ed_seed_b64url: &str,
+        mldsa_seed_b64url: &str,
+    ) -> Result<WasmHybridIdentity, JsError> {
+        Ok(Self {
+            inner: HybridIdentity::from_key_seeds_b64url(ed_seed_b64url, mldsa_seed_b64url)
+                .map_err(js_err)?,
         })
     }
 
@@ -2138,6 +2167,58 @@ impl WasmMailboxEngine {
                 .ingest_polled_for(endpoint_id, bucket, oldest_seq.as_deref(), &refs);
         serde_json::to_string(&messages).map_err(js_err)
     }
+
+    pub fn ingest_polled_items_for_json(
+        &mut self,
+        endpoint_id: &str,
+        bucket: &str,
+        oldest_seq: Option<String>,
+        items_json: &str,
+    ) -> Result<String, JsError> {
+        let decoded = parse_poll_items(items_json)?;
+        let refs: Vec<(&str, &[u8])> = decoded
+            .iter()
+            .map(|(s, b)| (s.as_str(), b.as_slice()))
+            .collect();
+        let entries: Vec<Value> = self
+            .inner
+            .ingest_polled_items_for(endpoint_id, bucket, oldest_seq.as_deref(), &refs)
+            .into_iter()
+            .map(|it| {
+                json!({
+                    "bucket": it.bucket,
+                    "seq": it.seq,
+                    "value": it.value,
+                })
+            })
+            .collect();
+        serde_json::to_string(&entries).map_err(js_err)
+    }
+
+    pub fn open_blob_in_bucket_json(&self, bucket: &str, blob: &[u8]) -> Option<String> {
+        self.inner
+            .open_blob_in_bucket(bucket, blob)
+            .and_then(|v| serde_json::to_string(&v).ok())
+    }
+
+    pub fn set_cursor_for(
+        &mut self,
+        endpoint_id: &str,
+        bucket: &str,
+        seq_decimal: &str,
+    ) -> Result<(), JsError> {
+        self.inner
+            .set_cursor_for(endpoint_id, bucket, seq_decimal)
+            .map_err(js_err)
+    }
+
+    pub fn export_cursors_json(&self) -> Result<String, JsError> {
+        self.inner.export_cursors_json().map_err(js_err)
+    }
+
+    pub fn import_cursors_json(&mut self, cursors_json: &str) -> Result<(), JsError> {
+        self.inner.import_cursors_json(cursors_json).map_err(js_err)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2481,6 +2562,63 @@ impl WasmRoomEngine {
         self.inner
             .peer_delegation(peer_id)
             .map(|d| d.to_value().to_string())
+    }
+
+    pub fn peer_public_keys_json(&self, peer_id: &str) -> Option<String> {
+        self.inner
+            .peer_public_keys(peer_id)
+            .and_then(|pk| serde_json::to_string(pk).ok())
+    }
+
+    pub fn peer_transport(&self, peer_id: &str) -> Option<String> {
+        self.inner.peer_transport(peer_id).map(str::to_string)
+    }
+
+    pub fn drain_pending_commands_json(&mut self) -> Result<String, JsError> {
+        let cmds: Vec<Value> = self
+            .inner
+            .drain_pending_commands()
+            .into_iter()
+            .map(command_to_value)
+            .collect();
+        serde_json::to_string(&cmds).map_err(js_err)
+    }
+
+    pub fn send_json_to_json(
+        &mut self,
+        now_ms: f64,
+        to: &str,
+        payload_json: &str,
+    ) -> Result<String, JsError> {
+        let now = f64_to_u64(now_ms, "now_ms")?;
+        let payload: Value = serde_json::from_str(payload_json).map_err(js_err)?;
+        let mut rng = JsCryptoRng;
+        let cmds: Vec<Value> = self
+            .inner
+            .send_json_to(now, &mut rng, to, payload)
+            .map_err(|e| core_peer_js_err(e, to))?
+            .into_iter()
+            .map(command_to_value)
+            .collect();
+        serde_json::to_string(&cmds).map_err(js_err)
+    }
+
+    pub fn send_binary_to_json(
+        &mut self,
+        now_ms: f64,
+        to: &str,
+        data: &[u8],
+    ) -> Result<String, JsError> {
+        let now = f64_to_u64(now_ms, "now_ms")?;
+        let mut rng = JsCryptoRng;
+        let cmds: Vec<Value> = self
+            .inner
+            .send_binary_to(now, &mut rng, to, data)
+            .map_err(|e| core_peer_js_err(e, to))?
+            .into_iter()
+            .map(command_to_value)
+            .collect();
+        serde_json::to_string(&cmds).map_err(js_err)
     }
 
     pub fn revocations_json(&self) -> String {

@@ -5,19 +5,25 @@ import {
   generatePeerId,
   HybridIdentity,
   NamespaceConfig,
+  PeerNotFoundError,
   RevocationStore,
   RoomSecret,
 } from "./crypto.js";
 import { openProxiedSocket } from "./proxy.js";
 import { MediaEpochKey } from "./media.js";
+import { BlobSender, DEFAULT_BLOB_CHUNK_SIZE } from "./pins.js";
 import type {
   CoverTrafficOptions,
   Fingerprint,
   IpPrivacyMode,
   MediaRtcPolicy,
   PeerDelegationInfo,
+  PeerIdentityInfo,
+  PeerPublicKeys,
+  PeerTransport,
   ProxyOptions,
   RevocationTombstone,
+  RoomConnectionStatus,
   RoomEvent,
   RoomLimitsOptions,
   RtcFactory,
@@ -55,11 +61,59 @@ export interface RoomOptions {
   allowsDirect?: (peerId: string, identity: Fingerprint | null) => boolean;
   revocations?: RevocationStore;
   pinnedRoots?: string[];
+  autoReconnect?: boolean;
+  maxReconnectDelayMs?: number;
 }
 
 const MAX_ROSTER_PEERS = 4096;
 const MAX_EVENT_QUEUE = 512;
 const MULTI_CONNECT_SETTLE_MS = 250;
+const FATAL_RELAY_ERROR_CODES = new Set([
+  "room-full",
+  "too-many-rooms",
+  "origin-not-allowed",
+  "invalid-room",
+  "invalid-peer",
+  "app-suspended",
+]);
+
+function base64UrlDecode(s: string): Uint8Array {
+  let str = s.replace(/-/g, "+").replace(/_/g, "/");
+  const rem = str.length % 4;
+  if (rem > 0) str += "=".repeat(4 - rem);
+  return base64ToBytes(str);
+}
+
+function parsePeerPublicKeys(raw: string | undefined): PeerPublicKeys | null {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw) as {
+      ed_pub?: string;
+      mldsa_pub?: string;
+      root_ed_pub?: string;
+      root_mldsa_pub?: string;
+    };
+    if (!obj.ed_pub || !obj.mldsa_pub) return null;
+    const ed25519 = base64UrlDecode(obj.ed_pub);
+    const mldsa65 = base64UrlDecode(obj.mldsa_pub);
+    const rootEd25519 = obj.root_ed_pub ? base64UrlDecode(obj.root_ed_pub) : undefined;
+    const rootMldsa65 = obj.root_mldsa_pub ? base64UrlDecode(obj.root_mldsa_pub) : undefined;
+    return {
+      ed25519,
+      mldsa65,
+      rootEd25519,
+      rootMldsa65,
+      ed25519Base64Url: obj.ed_pub,
+      mldsa65Base64Url: obj.mldsa_pub,
+      rootEd25519Base64Url: obj.root_ed_pub,
+      rootMldsa65Base64Url: obj.root_mldsa_pub,
+      effectiveEd25519: rootEd25519 ?? ed25519,
+      effectiveMldsa65: rootMldsa65 ?? mldsa65,
+    };
+  } catch {
+    return null;
+  }
+}
 
 interface WsLike {
   send(data: string): void;
@@ -195,7 +249,19 @@ function defaultRtcFactory(): RtcFactory | undefined {
 export class Room implements AsyncIterable<RoomEvent> {
   private readonly engine: InstanceType<ReturnType<typeof getWasm>["WasmRoomEngine"]>;
   private readonly openSockets = new Map<number, WsLike>();
+  private readonly socketOpenedAt = new Map<number, number>();
+  private readonly connectingEndpoints = new Set<number>();
+  private readonly reconnectTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private readonly reconnectAttempts = new Map<number, number>();
+  private readonly fatalEndpoints = new Set<number>();
+  private readonly peerTransports = new Map<string, PeerTransport>();
+  private readonly peerFingerprints = new Map<string, Fingerprint>();
+  private readonly peerKeys = new Map<string, PeerPublicKeys>();
   private readonly endpointRosters = new Map<number, string[]>();
+  private resolvedEndpoints: RoomEndpoint[] = [];
+  private isNodeRuntime = false;
+  private autoReconnect = true;
+  private maxReconnectDelayMs = 30_000;
   private readonly rtcFactory?: RtcFactory;
   private readonly iceServers: RTCIceServer[];
   private readonly allowsDirect?: (peerId: string, identity: Fingerprint | null) => boolean;
@@ -267,15 +333,220 @@ export class Room implements AsyncIterable<RoomEvent> {
     return out;
   }
 
-  private emitWsClosedOnce(): void {
+  private emitWsClosedOnce(reason = "ws_closed"): void {
     if (!this.wsClosedEmitted && !this.closed) {
       this.wsClosedEmitted = true;
+      this.emit({ type: "connection_status", status: { state: "closed", reason } });
       this.emit({ type: "ws_closed" });
     }
   }
 
-  private handleEndpointMessage(idx: number, rawText: string): void {
+  private emitJoinedStatus(): void {
     if (this.closed) return;
+    this.wsClosedEmitted = false;
+    this.emit({
+      type: "connection_status",
+      status: {
+        state: "joined",
+        activeEndpoints: this.openSockets.size,
+        totalEndpoints: this.resolvedEndpoints.length,
+      },
+    });
+  }
+
+  private refreshPeerTransport(peerId: string): void {
+    if (this.closed) return;
+    const raw = this.engine.peer_transport(peerId) as PeerTransport | undefined;
+    if (!raw) {
+      this.peerTransports.delete(peerId);
+      return;
+    }
+    if (this.peerTransports.get(peerId) !== raw) {
+      this.peerTransports.set(peerId, raw);
+      this.emit({ type: "peer_transport_changed", peerId, transport: raw });
+    }
+  }
+
+  private scheduleReconnect(idx: number): void {
+    if (
+      this.closed ||
+      !this.autoReconnect ||
+      this.fatalEndpoints.has(idx) ||
+      this.openSockets.has(idx) ||
+      this.connectingEndpoints.has(idx) ||
+      this.reconnectTimers.has(idx) ||
+      idx < 0 ||
+      idx >= this.resolvedEndpoints.length
+    ) {
+      return;
+    }
+    const attempt = (this.reconnectAttempts.get(idx) ?? 0) + 1;
+    this.reconnectAttempts.set(idx, attempt);
+    if (this.openSockets.size === 0) {
+      this.emit({ type: "connection_status", status: { state: "reconnecting", attempt } });
+    }
+    const base = Math.min(this.maxReconnectDelayMs, 500 * Math.pow(2, Math.max(0, attempt - 1)));
+    const delayMs = Math.max(100, Math.floor(base * (0.75 + 0.5 * Math.random())));
+    const timer = setTimeout(() => {
+      this.reconnectTimers.delete(idx);
+      void this.attemptReconnectEndpoint(idx);
+    }, delayMs);
+    if (typeof timer.unref === "function") timer.unref();
+    this.reconnectTimers.set(idx, timer);
+  }
+
+  private async openSocketForEndpoint(idx: number, ep: RoomEndpoint): Promise<WsLike> {
+    const roomId = this.roomId;
+    const peerId = this.peerId;
+    if (this.isNodeRuntime) {
+      const { default: WebSocketImpl } = await import("ws");
+      const headers: Record<string, string> = {};
+      if (ep.hostHeader) headers["Host"] = ep.hostHeader;
+      if (ep.originHeader) headers["Origin"] = ep.originHeader;
+
+      let wsOpts: Record<string, unknown> = {
+        headers,
+        maxPayload: 1_048_576,
+        handshakeTimeout: 30_000,
+      };
+      if (ep.proxy) {
+        const parsed = new URL(ep.wsUrl);
+        const useTls = parsed.protocol === "wss:";
+        const port = Number(parsed.port || (useTls ? "443" : "80"));
+        const sock = await openProxiedSocket(parsed.hostname, port, useTls, ep.proxy);
+        wsOpts = {
+          headers,
+          maxPayload: 1_048_576,
+          handshakeTimeout: 30_000,
+          createConnection: () => sock,
+        };
+      }
+      const ws = new WebSocketImpl(ep.wsUrl, wsOpts);
+      const wsObj: WsLike = {
+        send: (d) => ws.send(d),
+        close: () => ws.close(),
+      };
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => {
+          if (this.closed || this.fatalEndpoints.has(idx) || this.openSockets.has(idx)) {
+            try { ws.close(); } catch {}
+            resolve();
+            return;
+          }
+          this.openSockets.set(idx, wsObj);
+          this.socketOpenedAt.set(idx, Date.now());
+          ws.on("error", () => {});
+          ws.on("message", (data: Buffer | string) => {
+            this.handleEndpointMessage(idx, wsObj, typeof data === "string" ? data : data.toString("utf8"));
+          });
+          ws.on("close", () => this.handleEndpointClosed(idx, wsObj));
+          wsObj.send(JSON.stringify({ t: "join", room: roomId, peer: peerId }));
+          resolve();
+        });
+        ws.once("error", reject);
+      });
+      return wsObj;
+    } else {
+      const ws = new globalThis.WebSocket(ep.wsUrl);
+      const wsObj: WsLike = {
+        send: (d) => ws.send(d),
+        close: () => ws.close(),
+      };
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => {
+          if (this.closed || this.fatalEndpoints.has(idx) || this.openSockets.has(idx)) {
+            try { ws.close(); } catch {}
+            resolve();
+            return;
+          }
+          this.openSockets.set(idx, wsObj);
+          this.socketOpenedAt.set(idx, Date.now());
+          ws.onmessage = (ev) => {
+            if (typeof ev.data === "string") this.handleEndpointMessage(idx, wsObj, ev.data);
+          };
+          ws.onclose = () => this.handleEndpointClosed(idx, wsObj);
+          wsObj.send(JSON.stringify({ t: "join", room: roomId, peer: peerId }));
+          resolve();
+        };
+        ws.onerror = (e) => reject(e);
+      });
+      return wsObj;
+    }
+  }
+
+  private async attemptReconnectEndpoint(idx: number): Promise<void> {
+    if (
+      this.closed ||
+      this.fatalEndpoints.has(idx) ||
+      this.openSockets.has(idx) ||
+      this.connectingEndpoints.has(idx)
+    ) {
+      return;
+    }
+    const ep = this.resolvedEndpoints[idx];
+    if (!ep) return;
+    this.connectingEndpoints.add(idx);
+    try {
+      await this.openSocketForEndpoint(idx, ep);
+      this.connectingEndpoints.delete(idx);
+      if (this.openSockets.has(idx) && !this.closed && !this.fatalEndpoints.has(idx)) {
+        this.emitJoinedStatus();
+      }
+    } catch {
+      this.connectingEndpoints.delete(idx);
+      if (!this.closed && this.autoReconnect && !this.fatalEndpoints.has(idx) && !this.openSockets.has(idx)) {
+        this.scheduleReconnect(idx);
+      }
+    }
+  }
+
+  async wake(): Promise<void> {
+    if (this.closed) return;
+    const wasFatal = Array.from(this.fatalEndpoints);
+    this.fatalEndpoints.clear();
+    let hadFatalRoster = false;
+    for (const idx of wasFatal) {
+      if (this.endpointRosters.delete(idx)) hadFatalRoster = true;
+      const s = this.openSockets.get(idx);
+      if (s) {
+        this.openSockets.delete(idx);
+        this.socketOpenedAt.delete(idx);
+        try { s.close(); } catch {}
+      }
+    }
+    if (hadFatalRoster) {
+      try {
+        this.feed({ type: "roster_update", peers: this.unionRoster() });
+      } catch {}
+    }
+    const pingFrame = JSON.stringify({ t: "ping" });
+    const now = Date.now();
+    for (const [idx, s] of Array.from(this.openSockets.entries())) {
+      const opened = this.socketOpenedAt.get(idx);
+      if (opened !== undefined && now - opened >= 10_000) {
+        this.reconnectAttempts.set(idx, 0);
+      }
+      try {
+        s.send(pingFrame);
+      } catch {
+        this.handleEndpointClosed(idx, s);
+      }
+    }
+    for (let idx = 0; idx < this.resolvedEndpoints.length; idx++) {
+      if (!this.openSockets.has(idx)) {
+        const t = this.reconnectTimers.get(idx);
+        if (t) {
+          clearTimeout(t);
+          this.reconnectTimers.delete(idx);
+        }
+        this.reconnectAttempts.set(idx, 0);
+        await this.attemptReconnectEndpoint(idx);
+      }
+    }
+  }
+
+  private handleEndpointMessage(idx: number, wsObj: WsLike, rawText: string): void {
+    if (this.closed || this.openSockets.get(idx) !== wsObj) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawText);
@@ -287,7 +558,24 @@ export class Room implements AsyncIterable<RoomEvent> {
     const t = frame["t"];
     const selfPid = this.peerId;
     try {
+      if (t === "error") {
+        const code = typeof frame["code"] === "string" ? frame["code"] : "unknown";
+        const message = typeof frame["message"] === "string" ? frame["message"] : undefined;
+        if (FATAL_RELAY_ERROR_CODES.has(code)) {
+          this.fatalEndpoints.add(idx);
+          const timer = this.reconnectTimers.get(idx);
+          if (timer) {
+            clearTimeout(timer);
+            this.reconnectTimers.delete(idx);
+          }
+        } else {
+          this.reconnectAttempts.set(idx, Math.max(1, (this.reconnectAttempts.get(idx) ?? 0) + 1));
+        }
+        this.emit({ type: "relay_error", code, message, endpointIndex: idx });
+        return;
+      }
       if (t === "peers" && Array.isArray(frame["peers"])) {
+        this.reconnectAttempts.set(idx, 0);
         const list = frame["peers"]
           .filter((p): p is string => typeof p === "string" && p !== selfPid && Room.isValidPeerId(p))
           .slice(0, MAX_ROSTER_PEERS);
@@ -315,16 +603,26 @@ export class Room implements AsyncIterable<RoomEvent> {
     } catch {}
   }
 
-  private handleEndpointClosed(idx: number): void {
+  private handleEndpointClosed(idx: number, wsObj?: WsLike): void {
     if (this.closed) return;
+    if (wsObj && this.openSockets.get(idx) !== wsObj) return;
     this.openSockets.delete(idx);
+    this.socketOpenedAt.delete(idx);
     if (this.endpointRosters.delete(idx)) {
       try {
         this.feed({ type: "roster_update", peers: this.unionRoster() });
       } catch {}
     }
-    if (this.openSockets.size === 0 && this.pendingInitial === 0) {
-      this.emitWsClosedOnce();
+    if (this.autoReconnect && !this.fatalEndpoints.has(idx)) {
+      this.scheduleReconnect(idx);
+    } else if (
+      this.openSockets.size === 0 &&
+      this.pendingInitial === 0 &&
+      this.reconnectTimers.size === 0 &&
+      this.connectingEndpoints.size === 0
+    ) {
+      const reason = this.fatalEndpoints.size === 0 ? "ws_closed" : "relay_rejected";
+      this.emitWsClosedOnce(reason);
     }
   }
 
@@ -463,82 +761,19 @@ export class Room implements AsyncIterable<RoomEvent> {
       engine.free();
       throw err;
     }
+    room.resolvedEndpoints = endpoints;
+    room.isNodeRuntime = isNode;
+    room.autoReconnect = opts.autoReconnect ?? true;
+    room.maxReconnectDelayMs = Math.max(250, opts.maxReconnectDelayMs ?? 30_000);
     room.pendingInitial = endpoints.length;
+    room.emit({ type: "connection_status", status: { state: "connecting" } });
 
     const connectOne = async (idx: number, ep: RoomEndpoint): Promise<void> => {
-      if (isNode) {
-        const { default: WebSocketImpl } = await import("ws");
-        const headers: Record<string, string> = {};
-        if (ep.hostHeader) headers["Host"] = ep.hostHeader;
-        if (ep.originHeader) headers["Origin"] = ep.originHeader;
-
-        let wsOpts: Record<string, unknown> = {
-          headers,
-          maxPayload: 1_048_576,
-          handshakeTimeout: 30_000,
-        };
-        if (ep.proxy) {
-          const parsed = new URL(ep.wsUrl);
-          const useTls = parsed.protocol === "wss:";
-          const port = Number(parsed.port || (useTls ? "443" : "80"));
-          const sock = await openProxiedSocket(parsed.hostname, port, useTls, ep.proxy);
-          wsOpts = {
-            headers,
-            maxPayload: 1_048_576,
-            handshakeTimeout: 30_000,
-            createConnection: () => sock,
-          };
-        }
-        const ws = new WebSocketImpl(ep.wsUrl, wsOpts);
-        const wsObj: WsLike = {
-          send: (d) => ws.send(d),
-          close: () => ws.close(),
-        };
-        await new Promise<void>((resolve, reject) => {
-          ws.once("open", () => {
-            if (room.closed) {
-              try {
-                ws.close();
-              } catch {}
-              resolve();
-              return;
-            }
-            room.openSockets.set(idx, wsObj);
-            ws.on("error", () => {});
-            ws.on("message", (data: Buffer | string) => {
-              room.handleEndpointMessage(idx, typeof data === "string" ? data : data.toString("utf8"));
-            });
-            ws.on("close", () => room.handleEndpointClosed(idx));
-            wsObj.send(JSON.stringify({ t: "join", room: roomId, peer: peerId }));
-            resolve();
-          });
-          ws.once("error", reject);
-        });
-      } else {
-        const ws = new globalThis.WebSocket(ep.wsUrl);
-        const wsObj: WsLike = {
-          send: (d) => ws.send(d),
-          close: () => ws.close(),
-        };
-        await new Promise<void>((resolve, reject) => {
-          ws.onopen = () => {
-            if (room.closed) {
-              try {
-                ws.close();
-              } catch {}
-              resolve();
-              return;
-            }
-            room.openSockets.set(idx, wsObj);
-            ws.onmessage = (ev) => {
-              if (typeof ev.data === "string") room.handleEndpointMessage(idx, ev.data);
-            };
-            ws.onclose = () => room.handleEndpointClosed(idx);
-            wsObj.send(JSON.stringify({ t: "join", room: roomId, peer: peerId }));
-            resolve();
-          };
-          ws.onerror = (e) => reject(e);
-        });
+      room.connectingEndpoints.add(idx);
+      try {
+        await room.openSocketForEndpoint(idx, ep);
+      } finally {
+        room.connectingEndpoints.delete(idx);
       }
     };
 
@@ -581,7 +816,14 @@ export class Room implements AsyncIterable<RoomEvent> {
               settled++;
               lastErr = err;
               if (finished) {
-                if (room.openSockets.size === 0 && room.pendingInitial === 0 && !room.closed) {
+                if (room.autoReconnect && !room.fatalEndpoints.has(idx) && !room.closed) {
+                  room.scheduleReconnect(idx);
+                } else if (
+                  room.openSockets.size === 0 &&
+                  room.pendingInitial === 0 &&
+                  room.reconnectTimers.size === 0 &&
+                  !room.closed
+                ) {
                   room.emitWsClosedOnce();
                 }
                 return;
@@ -605,6 +847,18 @@ export class Room implements AsyncIterable<RoomEvent> {
       throw err;
     }
 
+    room.emitJoinedStatus();
+    if (room.autoReconnect) {
+      for (let idx = 0; idx < endpoints.length; idx++) {
+        if (
+          !room.openSockets.has(idx) &&
+          !room.connectingEndpoints.has(idx) &&
+          !room.fatalEndpoints.has(idx)
+        ) {
+          room.scheduleReconnect(idx);
+        }
+      }
+    }
     const tickMs = Math.max(50, engine.recommended_tick_ms());
     room.tickTimer = setInterval(() => {
       if (room.closed) return;
@@ -625,10 +879,17 @@ export class Room implements AsyncIterable<RoomEvent> {
     room.pingTimer = setInterval(() => {
       if (!room.closed) {
         const pingFrame = JSON.stringify({ t: "ping" });
-        for (const s of room.openSockets.values()) {
+        const now = Date.now();
+        for (const [idx, s] of Array.from(room.openSockets.entries())) {
+          const opened = room.socketOpenedAt.get(idx);
+          if (opened !== undefined && now - opened >= 10_000) {
+            room.reconnectAttempts.set(idx, 0);
+          }
           try {
             s.send(pingFrame);
-          } catch {}
+          } catch {
+            room.handleEndpointClosed(idx, s);
+          }
         }
       }
     }, 20000);
@@ -684,6 +945,72 @@ export class Room implements AsyncIterable<RoomEvent> {
       throw new Error("local delegated identity expired or revoked");
     }
     this.feed({ type: "send_binary", data_b64: bytesToBase64(data) });
+  }
+
+  private flushPendingCommands(): void {
+    if (this.closed) return;
+    try {
+      const cmds = JSON.parse(this.engine.drain_pending_commands_json()) as WasmRoomCommand[];
+      if (cmds.length > 0) this.dispatchBatch(cmds);
+    } catch {}
+  }
+
+  sendJsonTo(to: string, payload: unknown): void {
+    if (this.closed) throw new Error("room closed");
+    try {
+      const cmds = JSON.parse(
+        this.engine.send_json_to_json(Date.now(), to, JSON.stringify(payload)),
+      ) as WasmRoomCommand[];
+      this.dispatchBatch(cmds);
+    } catch (err) {
+      this.flushPendingCommands();
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("PEER_NOT_FOUND:")) {
+        throw new PeerNotFoundError(msg.slice("PEER_NOT_FOUND:".length));
+      }
+      throw err;
+    }
+  }
+
+  sendBinaryTo(to: string, data: Uint8Array): void {
+    if (this.closed) throw new Error("room closed");
+    try {
+      const cmds = JSON.parse(
+        this.engine.send_binary_to_json(Date.now(), to, data),
+      ) as WasmRoomCommand[];
+      this.dispatchBatch(cmds);
+    } catch (err) {
+      this.flushPendingCommands();
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("PEER_NOT_FOUND:")) {
+        throw new PeerNotFoundError(msg.slice("PEER_NOT_FOUND:".length));
+      }
+      throw err;
+    }
+  }
+
+  sendBlob(to: string, plaintext: Uint8Array, chunkSize = DEFAULT_BLOB_CHUNK_SIZE): BlobSender {
+    const sender = new BlobSender(to, plaintext, chunkSize);
+    this.sendBinaryTo(to, sender.offerFrame());
+    return sender;
+  }
+
+  peerPublicKeys(peerId: string): PeerPublicKeys | null {
+    if (this.closed) return null;
+    return this.peerKeys.get(peerId) ?? parsePeerPublicKeys(this.engine.peer_public_keys_json(peerId));
+  }
+
+  peerIdentity(peerId: string): PeerIdentityInfo | null {
+    if (this.closed) return null;
+    const fp = this.peerFingerprints.get(peerId);
+    const pks = this.peerPublicKeys(peerId);
+    if (!fp || !pks) return null;
+    return { fingerprint: fp, publicKeys: pks, delegation: this.peerDelegation(peerId) };
+  }
+
+  peerTransport(peerId: string): PeerTransport | null {
+    if (this.closed) return null;
+    return (this.engine.peer_transport(peerId) as PeerTransport | undefined) ?? null;
   }
 
   setPeerDirectTrust(peerId: string, trusted: boolean): void {
@@ -802,6 +1129,11 @@ export class Room implements AsyncIterable<RoomEvent> {
     this.closed = true;
     if (this.tickTimer) clearInterval(this.tickTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
+    for (const t of this.reconnectTimers.values()) clearTimeout(t);
+    this.reconnectTimers.clear();
+    this.peerTransports.clear();
+    this.peerFingerprints.clear();
+    this.peerKeys.clear();
     for (const adapter of this.peers.values()) {
       adapter.close();
     }
@@ -864,6 +1196,9 @@ export class Room implements AsyncIterable<RoomEvent> {
     const critical =
       ev.type === "peer_verified" ||
       ev.type === "peer_left" ||
+      ev.type === "peer_transport_changed" ||
+      ev.type === "connection_status" ||
+      ev.type === "relay_error" ||
       ev.type === "ws_closed" ||
       ev.type === "self_delegation_invalid" ||
       ev.type === "media_epoch_changed" ||
@@ -893,6 +1228,12 @@ export class Room implements AsyncIterable<RoomEvent> {
       this.engine.handle_input_json(Date.now(), JSON.stringify(input)),
     ) as WasmRoomCommand[];
     this.dispatchBatch(cmds);
+    if (
+      (input["type"] === "dc_open" || input["type"] === "dc_closed") &&
+      typeof input["peer_id"] === "string"
+    ) {
+      this.refreshPeerTransport(input["peer_id"]);
+    }
   }
 
   private dispatch(cmd: WasmRoomCommand, promote: string[]): void {
@@ -993,18 +1334,23 @@ export class Room implements AsyncIterable<RoomEvent> {
         break;
       }
       case "emit_peer_verified": {
+        const pid = cmd.peer_id!;
         const identity = cmd.identity ?? null;
         const delegation = cmd.delegation ?? null;
+        if (identity) this.peerFingerprints.set(pid, identity);
+        const publicKeys = parsePeerPublicKeys(this.engine.peer_public_keys_json(pid));
+        if (publicKeys) this.peerKeys.set(pid, publicKeys);
         if (this.revocations && identity) {
           try {
             this.engine.export_revocations_into(this.revocations.raw);
           } catch {}
         }
-        this.emit({ type: "peer_verified", peerId: cmd.peer_id!, identity, delegation });
+        this.emit({ type: "peer_verified", peerId: pid, identity, publicKeys, delegation });
+        this.refreshPeerTransport(pid);
         if (this.allowsDirect) {
           try {
-            if (this.allowsDirect(cmd.peer_id!, identity) === true) {
-              promote.push(cmd.peer_id!);
+            if (this.allowsDirect(pid, identity) === true) {
+              promote.push(pid);
             }
           } catch {}
         }
@@ -1033,6 +1379,9 @@ export class Room implements AsyncIterable<RoomEvent> {
         break;
       }
       case "emit_peer_left":
+        this.peerTransports.delete(cmd.peer_id!);
+        this.peerFingerprints.delete(cmd.peer_id!);
+        this.peerKeys.delete(cmd.peer_id!);
         this.emit({ type: "peer_left", peerId: cmd.peer_id! });
         break;
       case "emit_message":
@@ -1055,6 +1404,7 @@ export class Room implements AsyncIterable<RoomEvent> {
           peerId: cmd.peer_id!,
           allowDirect: Boolean(cmd.allow_direct),
         });
+        this.refreshPeerTransport(cmd.peer_id!);
         break;
       case "emit_media_epoch_changed":
         this.emit({

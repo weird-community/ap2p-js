@@ -17,6 +17,15 @@ import type {
 
 const INSPECT = Symbol.for("nodejs.util.inspect.custom");
 
+export class PeerNotFoundError extends Error {
+  readonly peerId: string;
+  constructor(peerId: string) {
+    super(`peer not found: ${peerId}`);
+    this.name = "PeerNotFoundError";
+    this.peerId = peerId;
+  }
+}
+
 export function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes).toString("base64");
@@ -169,6 +178,23 @@ export class HybridIdentity {
 
   static fromSeedBase64Url(seedB64Url: string, cfg: NamespaceConfig): HybridIdentity {
     return new HybridIdentity(getWasm().WasmHybridIdentity.from_seed_b64url(seedB64Url, cfg.raw));
+  }
+
+  static fromKeySeeds(edSeed: Uint8Array, mldsaSeed: Uint8Array): HybridIdentity {
+    const edCopy = new Uint8Array(edSeed);
+    const mlCopy = new Uint8Array(mldsaSeed);
+    try {
+      return new HybridIdentity(getWasm().WasmHybridIdentity.from_key_seeds(edCopy, mlCopy));
+    } finally {
+      edCopy.fill(0);
+      mlCopy.fill(0);
+    }
+  }
+
+  static fromKeySeedsBase64Url(edSeedB64Url: string, mldsaSeedB64Url: string): HybridIdentity {
+    return new HybridIdentity(
+      getWasm().WasmHybridIdentity.from_key_seeds_b64url(edSeedB64Url, mldsaSeedB64Url),
+    );
   }
 
   cloneHandle(): HybridIdentity {
