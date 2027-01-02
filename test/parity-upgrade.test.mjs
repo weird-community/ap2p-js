@@ -46,6 +46,8 @@ function startMockRelay(getRejectCode) {
           } else if (msg.t === "signal" && joined) {
             const target = rooms.get(joined.room)?.get(msg.to);
             if (target) target.send(JSON.stringify({ t: "signal", from: joined.peer, payload: msg.payload }));
+          } else if (msg.t === "ping") {
+            ws.send(JSON.stringify({ t: "pong" }));
           } else if (msg.t === "leave") {
             ws.close();
           }
@@ -90,48 +92,56 @@ test("unicast isolation, verified peer keys, transport, and fromKeySeeds", async
   const relay = await startMockRelay(() => null);
   const cfg = new NamespaceConfig("org.example.js-parity/v1");
   const sec = RoomSecret.generate();
-  const ra = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, identity: idA, ipPrivacy: "ws_only" });
-  const rb = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, ipPrivacy: "ws_only" });
-  const rc = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, ipPrivacy: "ws_only" });
+  let ra, rb, rc;
+  try {
+    rb = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, ipPrivacy: "ws_only" });
+    rc = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, ipPrivacy: "ws_only" });
+    let cMsgs = 0;
+    rc.on((ev) => { if (ev.type === "message" || ev.type === "binary") cMsgs++; });
+    const raPid = "000000000000000000000000000000a1";
+    const rbPid = rb.peerId;
+    const rcPid = rc.peerId;
+    const bSawAP = waitForEvent(rb, (ev) => ev.type === "peer_verified" && ev.peerId === raPid, 4000);
+    ra = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, identity: idA, peerId: raPid, ipPrivacy: "ws_only" });
+    const aSawBP = waitForEvent(ra, (ev) => ev.type === "peer_verified" && ev.peerId === rbPid, 4000);
+    const aSawCP = waitForEvent(ra, (ev) => ev.type === "peer_verified" && ev.peerId === rcPid, 4000);
+    const [bSawA] = await Promise.all([bSawAP, aSawBP, aSawCP]);
 
-  let bSawA = null;
-  let cMsgs = 0;
-  rb.on((ev) => { if (ev.type === "peer_verified" && ev.peerId === ra.peerId) bSawA = ev; });
-  rc.on((ev) => { if (ev.type === "message" || ev.type === "binary") cMsgs++; });
-  await new Promise((r) => setTimeout(r, 400));
+    assert.ok(bSawA && bSawA.publicKeys);
+    assert.deepEqual(bSawA.publicKeys.ed25519, expectedEd);
+    assert.deepEqual(bSawA.publicKeys.mldsa65, expectedMl);
+    assert.deepEqual(rb.peerPublicKeys(ra.peerId).ed25519, expectedEd);
+    assert.deepEqual(rb.peerIdentity(ra.peerId).publicKeys.mldsa65, expectedMl);
+    assert.equal(ra.peerTransport(rb.peerId), "signaling");
 
-  assert.ok(bSawA && bSawA.publicKeys);
-  assert.deepEqual(bSawA.publicKeys.ed25519, expectedEd);
-  assert.deepEqual(bSawA.publicKeys.mldsa65, expectedMl);
-  assert.deepEqual(rb.peerPublicKeys(ra.peerId).ed25519, expectedEd);
-  assert.deepEqual(rb.peerIdentity(ra.peerId).publicKeys.mldsa65, expectedMl);
-  assert.equal(ra.peerTransport(rb.peerId), "signaling");
+    const bobJsonP = waitForEvent(rb, (e) => e.type === "message" && e.payload?.secret === "for-bob");
+    const bobBinP = waitForEvent(rb, (e) => e.type === "binary");
+    ra.sendJsonTo(rb.peerId, { secret: "for-bob" });
+    ra.sendBinaryTo(rb.peerId, new TextEncoder().encode("bob-bin"));
+    const bobJson = await bobJsonP;
+    const bobBin = await bobBinP;
+    assert.equal(bobJson.payload.secret, "for-bob");
+    assert.equal(new TextDecoder().decode(bobBin.data), "bob-bin");
 
-  const bobJsonP = waitForEvent(rb, (e) => e.type === "message" && e.payload?.secret === "for-bob");
-  const bobBinP = waitForEvent(rb, (e) => e.type === "binary");
-  ra.sendJsonTo(rb.peerId, { secret: "for-bob" });
-  ra.sendBinaryTo(rb.peerId, new TextEncoder().encode("bob-bin"));
-  const bobJson = await bobJsonP;
-  const bobBin = await bobBinP;
-  assert.equal(bobJson.payload.secret, "for-bob");
-  assert.equal(new TextDecoder().decode(bobBin.data), "bob-bin");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(cMsgs, 0);
+    assert.throws(() => ra.sendJsonTo("0123456789abcdef0123456789abcdef", {}), (e) => e instanceof PeerNotFoundError);
 
-  await new Promise((r) => setTimeout(r, 200));
-  assert.equal(cMsgs, 0);
-  assert.throws(() => ra.sendJsonTo("0123456789abcdef0123456789abcdef", {}), (e) => e instanceof PeerNotFoundError);
-
-  const charliePid = rc.peerId;
-  const leftP = waitForEvent(ra, (e) => e.type === "peer_left" && e.peerId === charliePid);
-  rc.close();
-  await leftP;
-  assert.throws(() => ra.sendBinaryTo(charliePid, new Uint8Array([1, 2])), (e) => e instanceof PeerNotFoundError);
-
-  rb.close();
-  ra.close();
-  idA.dispose();
-  sec.dispose();
-  cfg.dispose();
-  await relay.close();
+    const charliePid = rc.peerId;
+    const leftP = waitForEvent(ra, (e) => e.type === "peer_left" && e.peerId === charliePid);
+    rc.close();
+    rc = undefined;
+    await leftP;
+    assert.throws(() => ra.sendBinaryTo(charliePid, new Uint8Array([1, 2])), (e) => e instanceof PeerNotFoundError);
+  } finally {
+    rc?.close();
+    rb?.close();
+    ra?.close();
+    idA.dispose();
+    sec.dispose();
+    cfg.dispose();
+    await relay.close();
+  }
 });
 
 test("relay_error room-full pauses reconnect and wake recovers after close", async () => {
@@ -391,6 +401,147 @@ test("direct trust withdraw and regrant emits peer_transport_changed on both rol
       sec.dispose();
     }
   } finally {
+    cfg.dispose();
+    await relay.close();
+  }
+});
+
+test("silent relay wake probe, FIFO event ordering, and dskey rotation over DC", async () => {
+  const net = await import("node:net");
+  const relay = await startMockRelay(() => null);
+  const targetPort = Number(new URL(relay.url).port);
+  let blackhole = false;
+  const fwdSockets = new Set();
+  const fwd = net.createServer((client) => {
+    const up = net.connect(targetPort, "127.0.0.1");
+    fwdSockets.add(client); fwdSockets.add(up);
+    client.on("data", (d) => { if (!blackhole) up.write(d); });
+    up.on("data", (d) => { if (!blackhole) client.write(d); });
+    client.on("error", () => {}); up.on("error", () => {});
+    client.on("close", () => { fwdSockets.delete(client); up.destroy(); });
+    up.on("close", () => { fwdSockets.delete(up); client.destroy(); });
+  });
+  await new Promise((res) => fwd.listen(0, "127.0.0.1", res));
+  const fwdUrl = `ws://127.0.0.1:${fwd.address().port}/ws`;
+  const cfg = new NamespaceConfig("org.example.js-v014/v1");
+  let rA, rB, rA2, rBReconn, rA3, rB3, sec, sec2, sec3;
+  try {
+    // 1) Silent blackholed relay detected by wake() probe quickly.
+    sec = RoomSecret.generate();
+    rA = await Room.connect({ wsUrl: fwdUrl, config: cfg, secret: sec, ipPrivacy: "ws_only", pingTimeoutMs: 500, wakeProbeTimeoutMs: 250 });
+    rB = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec, ipPrivacy: "ws_only" });
+    await waitForEvent(rA, (e) => e.type === "peer_verified" && e.peerId === rB.peerId);
+    // 1a) Passive ping timeout WITHOUT wake() (pingTimeoutMs=500 => pingInterval=1000).
+    const passiveReconnP = waitForEvent(rA, (e) => e.type === "connection_status" && e.status.state === "reconnecting", 3500);
+    blackhole = true;
+    await passiveReconnP;
+    const passiveJoinP = waitForEvent(rA, (e) => e.type === "connection_status" && e.status.state === "joined", 4000);
+    const passiveVerifyP = waitForEvent(rA, (e) => e.type === "peer_verified" && e.peerId === rB.peerId, 4000);
+    blackhole = false;
+    await passiveJoinP;
+    await passiveVerifyP;
+
+    // 1b) Active wake() probe detects silent blackhole quickly.
+    const reconnP = waitForEvent(rA, (e) => e.type === "connection_status" && e.status.state === "reconnecting", 2500);
+    blackhole = true;
+    await rA.wake();
+    await reconnP;
+    const rejoinedP = waitForEvent(rA, (e) => e.type === "connection_status" && e.status.state === "joined", 4000);
+    const reVerified1bP = waitForEvent(rA, (e) => e.type === "peer_verified" && e.peerId === rB.peerId, 4000);
+    const bMsgP = waitForEvent(rB, (e) => e.type === "message" && e.payload?.after === "wake", 4000);
+    blackhole = false;
+    await Promise.all([rejoinedP, reVerified1bP]);
+    rA.sendJsonTo(rB.peerId, { after: "wake" });
+    await bMsgP;
+    rA.close(); rA = undefined; rB.close(); rB = undefined; sec.dispose(); sec = undefined;
+
+    // 2) Slow consumer FIFO causal ordering across disconnect + reconnect with same peerId.
+    sec2 = RoomSecret.generate();
+    const fixedB = "000000000000000000000000000000b2";
+    rA2 = await Room.connect({ wsUrl: relay.url, config: cfg, secret: sec2, ipPrivacy: "ws_only" });
+    const it = rA2[Symbol.asyncIterator]();
+    rBReconn = await Room.connect({ wsUrl: fwdUrl, config: cfg, secret: sec2, peerId: fixedB, ipPrivacy: "ws_only" });
+    await waitForEvent(rBReconn, (e) => e.type === "peer_verified" && e.peerId === rA2.peerId, 4000);
+    await new Promise((r) => setTimeout(r, 50));
+    rBReconn.sendJson({ seq: 1 });
+    rBReconn.sendJson({ seq: 2 });
+    await new Promise((r) => setTimeout(r, 150));
+    for (const s of fwdSockets) s.destroy();
+    fwdSockets.clear();
+    await new Promise((r) => setTimeout(r, 100));
+    const reVerifiedP = waitForEvent(rBReconn, (e) => e.type === "peer_verified" && e.peerId === rA2.peerId, 4000);
+    await rBReconn.wake();
+    await reVerifiedP;
+    await new Promise((r) => setTimeout(r, 50));
+    rBReconn.sendJson({ seq: 3 });
+    await new Promise((r) => setTimeout(r, 200));
+    const order = [];
+    for (let i = 0; i < 40; i++) {
+      const next = await Promise.race([it.next(), new Promise((r) => setTimeout(() => r({ done: true }), 50))]);
+      if (next.done || !next.value) break;
+      const e = next.value;
+      if (e.type === "peer_verified" && e.peerId === fixedB) order.push("V");
+      else if (e.type === "peer_left" && e.peerId === fixedB) order.push("L");
+      else if (e.type === "message") order.push(`M${e.payload.seq}`);
+    }
+    assert.deepEqual(order, ["V", "M1", "M2", "L", "V", "M3"]);
+    rA2.close(); rA2 = undefined; rBReconn.close(); rBReconn = undefined; sec2.dispose(); sec2 = undefined;
+
+    // 3) dskey rotation over DataChannel with skey_rotate_frames = 2 delivers 8/8 binary frames.
+    const offerSdp = "v=0\r\no=- 1 1 IN IP4 198.51.100.1\r\ns=-\r\nt=0 0\r\na=ice-ufrag:aaaa\r\na=ice-pwd:aaaaaaaaaaaaaaaaaaaaaa\r\na=fingerprint:sha-256 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F\r\na=setup:actpass\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 198.51.100.1\r\na=candidate:1 1 udp 2122260223 198.51.100.1 54321 typ host\r\n";
+    const ansSdp = "v=0\r\no=- 2 1 IN IP4 198.51.100.2\r\ns=-\r\nt=0 0\r\na=ice-ufrag:bbbb\r\na=ice-pwd:bbbbbbbbbbbbbbbbbbbbbb\r\na=fingerprint:sha-256 20:21:22:23:24:25:26:27:28:29:2A:2B:2C:2D:2E:2F:30:31:32:33:34:35:36:37:38:39:3A:3B:3C:3D:3E:3F\r\na=setup:active\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 198.51.100.2\r\na=candidate:1 1 udp 2122260223 198.51.100.2 54322 typ host\r\n";
+    sec3 = RoomSecret.generate();
+    const idA = "000000000000000000000000000000a5", idB = "000000000000000000000000000000b5";
+    const hub = new Map();
+    const mk = (owner) => ({ peerId: remote }) => {
+      const e = { cb: {}, paired: null, closed: false };
+      hub.set(`${owner}->${remote}`, e);
+      return {
+        onLocalOffer: (f) => (e.cb.onLocalOffer = f),
+        onLocalAnswer: (f) => (e.cb.onLocalAnswer = f),
+        onLocalIceCandidate: (f) => (e.cb.onLocalIceCandidate = f),
+        onDcOpen: (f) => (e.cb.onDcOpen = f),
+        onDcClosed: (f) => (e.cb.onDcClosed = f),
+        onDcText: (f) => (e.cb.onDcText = f),
+        onDcBinary: (f) => (e.cb.onDcBinary = f),
+        createOffer: () => setTimeout(() => !e.closed && e.cb.onLocalOffer?.(offerSdp), 0),
+        createAnswer: () => {
+          const peer = hub.get(`${remote}->${owner}`);
+          if (peer) { e.paired = peer; peer.paired = e; }
+          e.cb.onLocalAnswer?.(ansSdp);
+          setTimeout(() => { e.cb.onDcOpen?.(); peer?.cb.onDcOpen?.(); }, 20);
+        },
+        setRemoteAnswer: () => {},
+        addIceCandidate: () => {},
+        sendText: (t) => setTimeout(() => e.paired?.cb.onDcText?.(t), 1),
+        sendBinary: (b) => setTimeout(() => e.paired?.cb.onDcBinary?.(b), 1),
+        close: () => { e.closed = true; },
+      };
+    };
+    rA3 = await Room.connect({
+      wsUrl: relay.url, config: cfg, secret: sec3, peerId: idA,
+      ipPrivacy: "trusted_direct", limits: { skey_rotate_frames: 2 },
+      rtcFactory: mk(idA), allowsDirect: () => true,
+    });
+    rB3 = await Room.connect({
+      wsUrl: relay.url, config: cfg, secret: sec3, peerId: idB,
+      ipPrivacy: "trusted_direct", limits: { skey_rotate_frames: 2 },
+      rtcFactory: mk(idB), allowsDirect: () => true,
+    });
+    const gotBins = [];
+    rB3.on((e) => { if (e.type === "binary") gotBins.push(e.data[0]); });
+    const a3DirectP = waitForEvent(rA3, (e) => e.type === "peer_transport_changed" && e.transport === "direct_rtc", 4000);
+    const b3DirectP = waitForEvent(rB3, (e) => e.type === "peer_transport_changed" && e.transport === "direct_rtc", 4000);
+    await Promise.all([a3DirectP, b3DirectP]);
+    for (let i = 0; i < 8; i++) rA3.sendBinaryTo(idB, new Uint8Array(10).fill(i));
+    const dl = Date.now() + 3000;
+    while (gotBins.length < 8 && Date.now() < dl) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(gotBins, [0, 1, 2, 3, 4, 5, 6, 7]);
+  } finally {
+    rA?.close(); rB?.close(); rA2?.close(); rBReconn?.close(); rA3?.close(); rB3?.close();
+    sec?.dispose(); sec2?.dispose(); sec3?.dispose();
+    for (const s of fwdSockets) s.destroy();
+    fwd.close();
     cfg.dispose();
     await relay.close();
   }

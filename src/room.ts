@@ -63,11 +63,15 @@ export interface RoomOptions {
   pinnedRoots?: string[];
   autoReconnect?: boolean;
   maxReconnectDelayMs?: number;
+  pingTimeoutMs?: number;
+  wakeProbeTimeoutMs?: number;
 }
 
 const MAX_ROSTER_PEERS = 4096;
 const MAX_EVENT_QUEUE = 512;
+const MAX_STATE_EVENTS = 4096;
 const MULTI_CONNECT_SETTLE_MS = 250;
+const PING_INTERVAL_MS = 20_000;
 const FATAL_RELAY_ERROR_CODES = new Set([
   "room-full",
   "too-many-rooms",
@@ -118,6 +122,7 @@ function parsePeerPublicKeys(raw: string | undefined): PeerPublicKeys | null {
 interface WsLike {
   send(data: string): void;
   close(): void;
+  terminate(): void;
 }
 
 interface WasmRoomCommand {
@@ -250,6 +255,9 @@ export class Room implements AsyncIterable<RoomEvent> {
   private readonly engine: InstanceType<ReturnType<typeof getWasm>["WasmRoomEngine"]>;
   private readonly openSockets = new Map<number, WsLike>();
   private readonly socketOpenedAt = new Map<number, number>();
+  private readonly pingDeadlines = new Map<number, number>();
+  private readonly wakeProbeActive = new Set<number>();
+  private readonly probeTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly connectingEndpoints = new Set<number>();
   private readonly connectGens = new Map<number, number>();
   private readonly connectingAborts = new Map<number, () => void>();
@@ -266,6 +274,8 @@ export class Room implements AsyncIterable<RoomEvent> {
   private isNodeRuntime = false;
   private autoReconnect = true;
   private maxReconnectDelayMs = 30_000;
+  private pingTimeoutMs = 12_000;
+  private wakeProbeTimeoutMs = 3_500;
   private readonly rtcFactory?: RtcFactory;
   private readonly iceServers: RTCIceServer[];
   private readonly allowsDirect?: (peerId: string, identity: Fingerprint | null) => boolean;
@@ -276,6 +286,8 @@ export class Room implements AsyncIterable<RoomEvent> {
   private readonly peers = new Map<string, RtcPeerAdapter>();
   private readonly listeners = new Set<(ev: RoomEvent) => void>();
   private readonly queue: RoomEvent[] = [];
+  private dataCount = 0;
+  private stateCount = 0;
   private readonly waiters: Array<(res: IteratorResult<RoomEvent>) => void> = [];
   private iteratorActive = false;
   private droppedEvents = 0;
@@ -447,6 +459,9 @@ export class Room implements AsyncIterable<RoomEvent> {
       const wsObj: WsLike = {
         send: (d) => ws.send(d),
         close: () => ws.close(),
+        terminate: () => {
+          try { ws.terminate(); } catch { try { ws.close(); } catch {} }
+        },
       };
       await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -495,6 +510,9 @@ export class Room implements AsyncIterable<RoomEvent> {
       const wsObj: WsLike = {
         send: (d) => ws.send(d),
         close: () => ws.close(),
+        terminate: () => {
+          try { ws.close(); } catch {}
+        },
       };
       await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -565,8 +583,57 @@ export class Room implements AsyncIterable<RoomEvent> {
       this.connectingEndpoints.delete(idx);
       if (!this.closed && this.autoReconnect && !this.fatalEndpoints.has(idx) && !this.openSockets.has(idx)) {
         this.scheduleReconnect(idx);
+      } else if (
+        !this.closed &&
+        this.openSockets.size === 0 &&
+        this.pendingInitial === 0 &&
+        this.reconnectTimers.size === 0 &&
+        this.connectingEndpoints.size === 0
+      ) {
+        this.emitWsClosedOnce(this.fatalEndpoints.size === 0 ? "ws_closed" : "relay_rejected");
       }
     }
+  }
+
+  private clearPingState(idx: number): void {
+    this.pingDeadlines.delete(idx);
+    this.wakeProbeActive.delete(idx);
+    const tm = this.probeTimers.get(idx);
+    if (tm) {
+      clearTimeout(tm);
+      this.probeTimers.delete(idx);
+    }
+  }
+
+  private armPingDeadline(idx: number, wsObj: WsLike, isWakeProbe: boolean): void {
+    const now = Date.now();
+    const timeoutMs = isWakeProbe ? this.wakeProbeTimeoutMs : this.pingTimeoutMs;
+    const newDeadline = now + timeoutMs;
+    if (isWakeProbe) {
+      this.wakeProbeActive.add(idx);
+    }
+    const existing = this.pingDeadlines.get(idx);
+    if (existing !== undefined && existing <= newDeadline) {
+      return;
+    }
+    this.pingDeadlines.set(idx, newDeadline);
+    const prev = this.probeTimers.get(idx);
+    if (prev) clearTimeout(prev);
+    const tm = setTimeout(() => {
+      this.probeTimers.delete(idx);
+      this.handlePingTimeout(idx, wsObj);
+    }, timeoutMs);
+    if (typeof tm.unref === "function") tm.unref();
+    this.probeTimers.set(idx, tm);
+  }
+
+  private handlePingTimeout(idx: number, wsObj: WsLike): void {
+    if (this.closed || this.openSockets.get(idx) !== wsObj || !this.pingDeadlines.has(idx)) {
+      return;
+    }
+    const wasWake = this.wakeProbeActive.has(idx);
+    this.clearPingState(idx);
+    this.handleEndpointClosed(idx, wsObj, true, wasWake);
   }
 
   async wake(): Promise<void> {
@@ -575,12 +642,13 @@ export class Room implements AsyncIterable<RoomEvent> {
     this.fatalEndpoints.clear();
     let hadFatalRoster = false;
     for (const idx of wasFatal) {
+      this.clearPingState(idx);
       if (this.endpointRosters.delete(idx)) hadFatalRoster = true;
       const s = this.openSockets.get(idx);
       if (s) {
         this.openSockets.delete(idx);
         this.socketOpenedAt.delete(idx);
-        try { s.close(); } catch {}
+        try { s.terminate(); } catch {}
       }
     }
     if (hadFatalRoster) {
@@ -597,8 +665,9 @@ export class Room implements AsyncIterable<RoomEvent> {
       }
       try {
         s.send(pingFrame);
+        this.armPingDeadline(idx, s, true);
       } catch {
-        this.handleEndpointClosed(idx, s);
+        this.handleEndpointClosed(idx, s, true, true);
       }
     }
     for (let idx = 0; idx < this.resolvedEndpoints.length; idx++) {
@@ -631,7 +700,16 @@ export class Room implements AsyncIterable<RoomEvent> {
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
     const frame = parsed as Record<string, unknown>;
-    const t = frame["t"];
+    const t = frame["t"] ?? frame["type"];
+    const isRateLimitedErr =
+      t === "error" && (frame["code"] === "rate-limited" || frame["code"] === "app-rate-limited");
+    if (!this.wakeProbeActive.has(idx) || t === "pong" || isRateLimitedErr) {
+      this.clearPingState(idx);
+    }
+    if (t === "pong") {
+      this.reconnectAttempts.set(idx, 0);
+      return;
+    }
     const selfPid = this.peerId;
     try {
       if (t === "error") {
@@ -679,17 +757,45 @@ export class Room implements AsyncIterable<RoomEvent> {
     } catch {}
   }
 
-  private handleEndpointClosed(idx: number, wsObj?: WsLike): void {
+  private handleEndpointClosed(
+    idx: number,
+    wsObj?: WsLike,
+    abort = false,
+    immediateReconnect = false,
+  ): void {
     if (this.closed) return;
     if (wsObj && this.openSockets.get(idx) !== wsObj) return;
+    this.clearPingState(idx);
+    const old = this.openSockets.get(idx);
     this.openSockets.delete(idx);
     this.socketOpenedAt.delete(idx);
+    if (abort && old) {
+      try { old.terminate(); } catch {}
+    }
     if (this.endpointRosters.delete(idx)) {
       try {
         this.feed({ type: "roster_update", peers: this.unionRoster() });
       } catch {}
     }
-    if (this.autoReconnect && !this.fatalEndpoints.has(idx)) {
+    if (immediateReconnect && !this.fatalEndpoints.has(idx) && idx >= 0 && idx < this.resolvedEndpoints.length) {
+      const t = this.reconnectTimers.get(idx);
+      if (t) {
+        clearTimeout(t);
+        this.reconnectTimers.delete(idx);
+      }
+      const ab = this.connectingAborts.get(idx);
+      this.connectingAborts.delete(idx);
+      this.allocConnectGen(idx);
+      this.connectingEndpoints.delete(idx);
+      if (ab) {
+        try { ab(); } catch {}
+      }
+      this.reconnectAttempts.set(idx, 0);
+      if (this.openSockets.size === 0) {
+        this.emit({ type: "connection_status", status: { state: "reconnecting", attempt: 1 } });
+      }
+      void this.attemptReconnectEndpoint(idx);
+    } else if (this.autoReconnect && !this.fatalEndpoints.has(idx)) {
       this.scheduleReconnect(idx);
     } else if (
       this.openSockets.size === 0 &&
@@ -841,6 +947,8 @@ export class Room implements AsyncIterable<RoomEvent> {
     room.isNodeRuntime = isNode;
     room.autoReconnect = opts.autoReconnect ?? true;
     room.maxReconnectDelayMs = Math.max(250, opts.maxReconnectDelayMs ?? 30_000);
+    room.pingTimeoutMs = Math.max(200, opts.pingTimeoutMs ?? 12_000);
+    room.wakeProbeTimeoutMs = Math.max(100, opts.wakeProbeTimeoutMs ?? 3_500);
     room.pendingInitial = endpoints.length;
     room.emit({ type: "connection_status", status: { state: "connecting" } });
 
@@ -955,6 +1063,7 @@ export class Room implements AsyncIterable<RoomEvent> {
       }
       room.feed({ type: "timer_tick" });
     }, tickMs);
+    const pingIntervalMs = Math.min(PING_INTERVAL_MS, room.pingTimeoutMs * 2);
     room.pingTimer = setInterval(() => {
       if (!room.closed) {
         const pingFrame = JSON.stringify({ t: "ping" });
@@ -966,12 +1075,13 @@ export class Room implements AsyncIterable<RoomEvent> {
           }
           try {
             s.send(pingFrame);
+            room.armPingDeadline(idx, s, false);
           } catch {
-            room.handleEndpointClosed(idx, s);
+            room.handleEndpointClosed(idx, s, true);
           }
         }
       }
-    }, 20000);
+    }, pingIntervalMs);
     if (typeof room.tickTimer.unref === "function") room.tickTimer.unref();
     if (typeof room.pingTimer.unref === "function") room.pingTimer.unref();
 
@@ -1210,6 +1320,10 @@ export class Room implements AsyncIterable<RoomEvent> {
     if (this.pingTimer) clearInterval(this.pingTimer);
     for (const t of this.reconnectTimers.values()) clearTimeout(t);
     this.reconnectTimers.clear();
+    for (const t of this.probeTimers.values()) clearTimeout(t);
+    this.probeTimers.clear();
+    this.pingDeadlines.clear();
+    this.wakeProbeActive.clear();
     for (const abort of this.connectingAborts.values()) {
       try { abort(); } catch {}
     }
@@ -1245,12 +1359,30 @@ export class Room implements AsyncIterable<RoomEvent> {
     }
   }
 
+  private static isDataEvent(ev: RoomEvent): boolean {
+    return (
+      ev.type === "message" ||
+      ev.type === "binary" ||
+      ev.type === "assembly_dropped" ||
+      ev.type === "identity_revoked"
+    );
+  }
+
+  private popQueueFront(): RoomEvent | undefined {
+    const ev = this.queue.shift();
+    if (!ev) return undefined;
+    if (Room.isDataEvent(ev)) this.dataCount--;
+    else if (ev.type !== "events_dropped") this.stateCount--;
+    return ev;
+  }
+
   [Symbol.asyncIterator](): AsyncIterator<RoomEvent> {
     this.iteratorActive = true;
     return {
       next: () => {
-        if (this.queue.length > 0) {
-          return Promise.resolve({ value: this.queue.shift()!, done: false });
+        const ev = this.popQueueFront();
+        if (ev) {
+          return Promise.resolve({ value: ev, done: false });
         }
         if (this.droppedEvents > 0) {
           const count = this.droppedEvents;
@@ -1274,25 +1406,59 @@ export class Room implements AsyncIterable<RoomEvent> {
     if (!this.iteratorActive && this.waiters.length === 0) {
       return;
     }
-    if (this.waiters.length > 0) {
+    if (this.waiters.length > 0 && this.queue.length === 0 && this.droppedEvents === 0) {
       this.waiters.shift()!({ value: ev, done: false });
       return;
     }
-    const critical =
-      ev.type === "peer_verified" ||
-      ev.type === "peer_left" ||
-      ev.type === "peer_transport_changed" ||
-      ev.type === "connection_status" ||
-      ev.type === "relay_error" ||
-      ev.type === "ws_closed" ||
-      ev.type === "self_delegation_invalid" ||
-      ev.type === "media_epoch_changed" ||
-      ev.type === "media_signal";
-    if (this.queue.length >= MAX_EVENT_QUEUE && !critical) {
-      this.droppedEvents++;
-      return;
+    const isData = Room.isDataEvent(ev);
+    if (isData) {
+      if (this.dataCount >= MAX_EVENT_QUEUE) {
+        this.droppedEvents++;
+        return;
+      }
+      if (this.droppedEvents > 0) {
+        this.queue.push({ type: "events_dropped", count: this.droppedEvents });
+        this.droppedEvents = 0;
+      }
+      this.queue.push(ev);
+      this.dataCount++;
+    } else {
+      if (this.droppedEvents > 0) {
+        this.queue.push({ type: "events_dropped", count: this.droppedEvents });
+        this.droppedEvents = 0;
+      }
+      let headEvicted = 0;
+      while (
+        (this.stateCount >= MAX_STATE_EVENTS || this.queue.length >= MAX_EVENT_QUEUE + MAX_STATE_EVENTS) &&
+        this.queue.length > 0
+      ) {
+        const front = this.queue[0]!;
+        if (front.type === "events_dropped" && this.queue.length > 1) {
+          const second = this.queue.splice(1, 1)[0]!;
+          if (Room.isDataEvent(second)) this.dataCount--;
+          else if (second.type !== "events_dropped") this.stateCount--;
+          headEvicted += second.type === "events_dropped" ? second.count : 1;
+        } else {
+          const old = this.popQueueFront();
+          if (old) {
+            headEvicted += old.type === "events_dropped" ? old.count : 1;
+          }
+        }
+      }
+      if (headEvicted > 0) {
+        if (this.queue.length > 0 && this.queue[0]!.type === "events_dropped") {
+          (this.queue[0] as { type: "events_dropped"; count: number }).count += headEvicted;
+        } else {
+          this.queue.unshift({ type: "events_dropped", count: headEvicted });
+        }
+      }
+      this.queue.push(ev);
+      this.stateCount++;
     }
-    this.queue.push(ev);
+    if (this.waiters.length > 0) {
+      const next = this.popQueueFront();
+      if (next) this.waiters.shift()!({ value: next, done: false });
+    }
   }
 
   private dispatchBatch(cmds: WasmRoomCommand[]): void {

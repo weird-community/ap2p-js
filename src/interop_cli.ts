@@ -178,7 +178,7 @@ function createTcpDcFactory(stats: TcpStats) {
       sendBinary: (data: Uint8Array) => writeFrame(1, data),
       close: () => {
         closed = true;
-        sock?.destroy();
+        sock?.end();
         srv?.close();
       },
     };
@@ -394,6 +394,20 @@ async function main(): Promise<void> {
         2,
       ),
     );
+    const waitEnd = Date.now() + 500;
+    while (Date.now() < waitEnd) {
+      const rem = waitEnd - Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const step = await Promise.race([
+        iter.next(),
+        new Promise<null>((r) => {
+          timer = setTimeout(() => r(null), rem);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (!step || step.done) break;
+      if (step.value.type === "peer_left" || step.value.type === "ws_closed") break;
+    }
     room.close();
   } else {
     throw new Error(`unknown role ${role}`);

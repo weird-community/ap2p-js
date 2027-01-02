@@ -457,6 +457,7 @@ fn exact_check(bytes: &[u8], n: usize, label: &str) -> Result<(), String> {
     }
 }
 
+#[inline(never)]
 fn b64(bytes: &[u8]) -> Value {
     Value::String(STANDARD.encode(bytes))
 }
@@ -497,6 +498,7 @@ fn drop_reason_str(r: DropReason) -> &'static str {
     }
 }
 
+#[inline(never)]
 fn get_cfg(h: &HandleTable, id: u32) -> Result<NamespaceConfig, String> {
     match h.items.get(&id) {
         Some(Handle::Config(c)) => Ok(c.clone()),
@@ -504,6 +506,7 @@ fn get_cfg(h: &HandleTable, id: u32) -> Result<NamespaceConfig, String> {
     }
 }
 
+#[inline(never)]
 fn get_secret(h: &HandleTable, id: u32) -> Result<RoomSecret, String> {
     match h.items.get(&id) {
         Some(Handle::Secret(s)) => Ok(s.clone()),
@@ -511,6 +514,7 @@ fn get_secret(h: &HandleTable, id: u32) -> Result<RoomSecret, String> {
     }
 }
 
+#[inline(never)]
 fn get_identity(h: &HandleTable, id: u32) -> Result<&HybridIdentity, String> {
     match h.items.get(&id) {
         Some(Handle::Identity(i)) => Ok(i),
@@ -518,6 +522,7 @@ fn get_identity(h: &HandleTable, id: u32) -> Result<&HybridIdentity, String> {
     }
 }
 
+#[inline(never)]
 fn get_revocations(h: &HandleTable, id: u32) -> Result<&RevocationStore, String> {
     match h.items.get(&id) {
         Some(Handle::RevocationStore(s)) => Ok(s),
@@ -525,6 +530,7 @@ fn get_revocations(h: &HandleTable, id: u32) -> Result<&RevocationStore, String>
     }
 }
 
+#[inline(never)]
 fn get_bundle(h: &HandleTable, id: u32) -> Result<&PrivateBundle, String> {
     match h.items.get(&id) {
         Some(Handle::Bundle(b)) => Ok(b),
@@ -532,6 +538,7 @@ fn get_bundle(h: &HandleTable, id: u32) -> Result<&PrivateBundle, String> {
     }
 }
 
+#[inline(never)]
 fn get_guard(h: &HandleTable, id: u32) -> Result<&SealedStateGuard, String> {
     match h.items.get(&id) {
         Some(Handle::Guard(g)) => Ok(g),
@@ -539,6 +546,7 @@ fn get_guard(h: &HandleTable, id: u32) -> Result<&SealedStateGuard, String> {
     }
 }
 
+#[inline(never)]
 fn get_guard_mut(h: &mut HandleTable, id: u32) -> Result<&mut SealedStateGuard, String> {
     match h.items.get_mut(&id) {
         Some(Handle::Guard(g)) => Ok(g),
@@ -546,6 +554,7 @@ fn get_guard_mut(h: &mut HandleTable, id: u32) -> Result<&mut SealedStateGuard, 
     }
 }
 
+#[inline(never)]
 fn get_session(h: &HandleTable, id: u32) -> Result<&Session, String> {
     match h.items.get(&id) {
         Some(Handle::Session(s)) => Ok(s),
@@ -553,6 +562,7 @@ fn get_session(h: &HandleTable, id: u32) -> Result<&Session, String> {
     }
 }
 
+#[inline(never)]
 fn get_session_mut(h: &mut HandleTable, id: u32) -> Result<&mut Session, String> {
     match h.items.get_mut(&id) {
         Some(Handle::Session(s)) => Ok(s),
@@ -560,6 +570,76 @@ fn get_session_mut(h: &mut HandleTable, id: u32) -> Result<&mut Session, String>
     }
 }
 
+#[inline(never)]
+fn vs(s: &str) -> Value {
+    Value::String(s.to_string())
+}
+
+#[inline(never)]
+fn get_room<'a>(h: &'a HandleTable, a: &Value) -> Result<&'a RoomEngine, String> {
+    match h.items.get(&req_u32(a, "handle")?) {
+        Some(Handle::Room(r)) => Ok(r),
+        _ => Err(inv_handle("room")),
+    }
+}
+
+#[inline(never)]
+fn get_room_mut<'a>(h: &'a mut HandleTable, a: &Value) -> Result<&'a mut RoomEngine, String> {
+    match h.items.get_mut(&req_u32(a, "handle")?) {
+        Some(Handle::Room(r)) => Ok(r),
+        _ => Err(inv_handle("room")),
+    }
+}
+
+#[inline(never)]
+fn get_mailbox<'a>(h: &'a HandleTable, a: &Value) -> Result<&'a MailboxEngine, String> {
+    match h.items.get(&req_u32(a, "handle")?) {
+        Some(Handle::Mailbox(m)) => Ok(m),
+        _ => Err(inv_handle("mailbox")),
+    }
+}
+
+#[inline(never)]
+fn get_mailbox_mut<'a>(h: &'a mut HandleTable, a: &Value) -> Result<&'a mut MailboxEngine, String> {
+    match h.items.get_mut(&req_u32(a, "handle")?) {
+        Some(Handle::Mailbox(m)) => Ok(m),
+        _ => Err(inv_handle("mailbox")),
+    }
+}
+
+#[inline(never)]
+fn get_sframe_sender<'a>(h: &'a HandleTable, a: &Value) -> Result<&'a SFrameSender, String> {
+    match h.items.get(&req_u32(a, "handle")?) {
+        Some(Handle::SFrameSender(s)) => Ok(s),
+        _ => Err(inv_handle("sframe sender")),
+    }
+}
+
+#[inline(never)]
+fn get_sframe_sender_mut<'a>(h: &'a mut HandleTable, a: &Value) -> Result<&'a mut SFrameSender, String> {
+    match h.items.get_mut(&req_u32(a, "handle")?) {
+        Some(Handle::SFrameSender(s)) => Ok(s),
+        _ => Err(inv_handle("sframe sender")),
+    }
+}
+
+#[inline(never)]
+fn get_sframe_receiver_mut<'a>(h: &'a mut HandleTable, a: &Value) -> Result<&'a mut SFrameReceiver, String> {
+    match h.items.get_mut(&req_u32(a, "handle")?) {
+        Some(Handle::SFrameReceiver(r)) => Ok(r),
+        _ => Err(inv_handle("sframe receiver")),
+    }
+}
+
+#[inline(never)]
+fn decode_b64_leaves(s: &str) -> Result<Vec<Vec<u8>>, String> {
+    let list: Vec<String> = serde_json::from_str(s).map_err(d_json)?;
+    list.into_iter()
+        .map(|item| STANDARD.decode(item).map_err(d_b64))
+        .collect()
+}
+
+#[inline(never)]
 fn get_kem_ref(h: &HandleTable, id: u32) -> Result<&EphemeralRoomKem, String> {
     match h.items.get(&id) {
         Some(Handle::Kem(k)) => Ok(k),
@@ -567,6 +647,7 @@ fn get_kem_ref(h: &HandleTable, id: u32) -> Result<&EphemeralRoomKem, String> {
     }
 }
 
+#[inline(never)]
 fn parse_poll_items(items_json: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     let val: Value = serde_json::from_str(items_json).map_err(d_json)?;
     let arr = val
@@ -597,6 +678,7 @@ fn ri_opt_str(v: &Value, k: &str) -> Result<Option<String>, String> {
     }
 }
 
+#[inline(never)]
 fn parse_room_input(input_json: &str) -> Result<RoomInput, String> {
     let v: Value = serde_json::from_str(input_json).map_err(d_json)?;
     let ty = req_str(&v, "type")?;
@@ -737,29 +819,31 @@ fn fp_val(fp: Fingerprint) -> Value {
     ])
 }
 
+#[inline(never)]
 fn opt_s(s: Option<String>) -> Value {
     s.map_or(Value::Null, Value::String)
 }
 
+#[inline(never)]
 fn command_to_value(cmd: RoomCommand) -> Value {
     match cmd {
         RoomCommand::SendWsSignal { to, payload } => make_obj(&mut [
-            ("type", Value::String("send_ws_signal".to_string())),
+            ("type", vs("send_ws_signal")),
             ("to", Value::String(to)),
             ("payload", Value::String(payload)),
         ]),
         RoomCommand::SendDcText { to, text } => make_obj(&mut [
-            ("type", Value::String("send_dc_text".to_string())),
+            ("type", vs("send_dc_text")),
             ("to", Value::String(to)),
             ("text", Value::String(text)),
         ]),
         RoomCommand::SendDcBinary { to, data } => make_obj(&mut [
-            ("type", Value::String("send_dc_binary".to_string())),
+            ("type", vs("send_dc_binary")),
             ("to", Value::String(to)),
             ("data_b64", b64(&data)),
         ]),
         RoomCommand::SendPubsub { topic, payload } => make_obj(&mut [
-            ("type", Value::String("send_pubsub".to_string())),
+            ("type", vs("send_pubsub")),
             ("topic", Value::String(topic)),
             ("payload", Value::String(payload)),
         ]),
@@ -769,21 +853,21 @@ fn command_to_value(cmd: RoomCommand) -> Value {
             relay_only,
             ice_restart,
         } => make_obj(&mut [
-            ("type", Value::String("create_peer_connection".to_string())),
+            ("type", vs("create_peer_connection")),
             ("peer_id", Value::String(peer_id)),
             ("channel_label", Value::String(channel_label)),
             ("relay_only", Value::Bool(relay_only)),
             ("ice_restart", Value::Bool(ice_restart)),
         ]),
         RoomCommand::CreateOffer { peer_id } => make_obj(&mut [
-            ("type", Value::String("create_offer".to_string())),
+            ("type", vs("create_offer")),
             ("peer_id", Value::String(peer_id)),
         ]),
         RoomCommand::CreateAnswer {
             peer_id,
             remote_sdp,
         } => make_obj(&mut [
-            ("type", Value::String("create_answer".to_string())),
+            ("type", vs("create_answer")),
             ("peer_id", Value::String(peer_id)),
             ("remote_sdp", Value::String(remote_sdp)),
         ]),
@@ -791,7 +875,7 @@ fn command_to_value(cmd: RoomCommand) -> Value {
             peer_id,
             remote_sdp,
         } => make_obj(&mut [
-            ("type", Value::String("set_remote_answer".to_string())),
+            ("type", vs("set_remote_answer")),
             ("peer_id", Value::String(peer_id)),
             ("remote_sdp", Value::String(remote_sdp)),
         ]),
@@ -801,14 +885,14 @@ fn command_to_value(cmd: RoomCommand) -> Value {
             sdp_mid,
             sdp_mline_index,
         } => make_obj(&mut [
-            ("type", Value::String("add_ice_candidate".to_string())),
+            ("type", vs("add_ice_candidate")),
             ("peer_id", Value::String(peer_id)),
             ("candidate", opt_s(candidate)),
             ("sdp_mid", opt_s(sdp_mid)),
             ("sdp_mline_index", sdp_mline_index.map_or(Value::Null, |n| Value::Number(n.into()))),
         ]),
         RoomCommand::ClosePeerConnection { peer_id } => make_obj(&mut [
-            ("type", Value::String("close_peer_connection".to_string())),
+            ("type", vs("close_peer_connection")),
             ("peer_id", Value::String(peer_id)),
         ]),
         RoomCommand::EmitPeerVerified {
@@ -816,45 +900,45 @@ fn command_to_value(cmd: RoomCommand) -> Value {
             identity,
             delegation,
         } => make_obj(&mut [
-            ("type", Value::String("emit_peer_verified".to_string())),
+            ("type", vs("emit_peer_verified")),
             ("peer_id", Value::String(peer_id)),
             ("identity", identity.map_or(Value::Null, fp_val)),
             ("delegation", delegation.map_or(Value::Null, |d| d.to_value())),
         ]),
         RoomCommand::EmitIdentityRevoked { root, tombstone } => make_obj(&mut [
-            ("type", Value::String("emit_identity_revoked".to_string())),
+            ("type", vs("emit_identity_revoked")),
             ("root", fp_val(root)),
             ("tombstone", tombstone.to_value()),
         ]),
         RoomCommand::EmitSelfDelegationInvalid { reason } => make_obj(&mut [
-            ("type", Value::String("emit_self_delegation_invalid".to_string())),
+            ("type", vs("emit_self_delegation_invalid")),
             ("reason", Value::String(reason)),
         ]),
         RoomCommand::EmitPeerLeft { peer_id } => make_obj(&mut [
-            ("type", Value::String("emit_peer_left".to_string())),
+            ("type", vs("emit_peer_left")),
             ("peer_id", Value::String(peer_id)),
         ]),
         RoomCommand::EmitMessage { from, payload } => make_obj(&mut [
-            ("type", Value::String("emit_message".to_string())),
+            ("type", vs("emit_message")),
             ("from", Value::String(from)),
             ("payload", payload),
         ]),
         RoomCommand::EmitBinary { from, data } => make_obj(&mut [
-            ("type", Value::String("emit_binary".to_string())),
+            ("type", vs("emit_binary")),
             ("from", Value::String(from)),
             ("data_b64", b64(&data)),
         ]),
         RoomCommand::EmitAssemblyDropped { from, id, reason } => make_obj(&mut [
-            ("type", Value::String("emit_assembly_dropped".to_string())),
+            ("type", vs("emit_assembly_dropped")),
             ("from", Value::String(from)),
             ("id", Value::String(id)),
-            ("reason", Value::String(drop_reason_str(reason).to_string())),
+            ("reason", vs(drop_reason_str(reason))),
         ]),
         RoomCommand::EmitDirectPolicyChanged {
             peer_id,
             allow_direct,
         } => make_obj(&mut [
-            ("type", Value::String("emit_direct_policy_changed".to_string())),
+            ("type", vs("emit_direct_policy_changed")),
             ("peer_id", Value::String(peer_id)),
             ("allow_direct", Value::Bool(allow_direct)),
         ]),
@@ -864,14 +948,14 @@ fn command_to_value(cmd: RoomCommand) -> Value {
             gen,
             purge_prior,
         } => make_obj(&mut [
-            ("type", Value::String("emit_media_epoch_changed".to_string())),
+            ("type", vs("emit_media_epoch_changed")),
             ("peer_id", Value::String(peer_id)),
             ("epoch", Value::String(epoch)),
             ("gen", Value::Number(gen.into())),
             ("purge_prior", Value::Bool(purge_prior)),
         ]),
         RoomCommand::EmitMediaSignal { from, payload } => make_obj(&mut [
-            ("type", Value::String("emit_media_signal".to_string())),
+            ("type", vs("emit_media_signal")),
             ("from", Value::String(from)),
             ("payload", payload),
         ]),
@@ -917,11 +1001,11 @@ fn target_val(bucket: String, mailbox_room_id: String, after_seq: String) -> Val
 fn open_outcome_val(o: OpenOutcome) -> Value {
     match o {
         OpenOutcome::Opened(pt) => make_obj(&mut [
-            ("status", Value::String("opened".to_string())),
+            ("status", vs("opened")),
             ("plaintext_b64", b64(&pt)),
         ]),
-        OpenOutcome::Again => make_obj(&mut [("status", Value::String("again".to_string()))]),
-        OpenOutcome::Drop => make_obj(&mut [("status", Value::String("drop".to_string()))]),
+        OpenOutcome::Again => make_obj(&mut [("status", vs("again"))]),
+        OpenOutcome::Drop => make_obj(&mut [("status", vs("drop"))]),
     }
 }
 
@@ -955,6 +1039,7 @@ fn str_to_val(s: &str) -> Result<Value, String> {
     serde_json::from_str(s).map_err(d_json)
 }
 
+#[inline(never)]
 fn to_val_json<T: serde::Serialize>(v: &T) -> Result<Value, String> {
     let s = serde_json::to_string(v).map_err(d_json)?;
     str_to_val(&s)
@@ -1043,9 +1128,7 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
         }
 
         "info" => {
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(json!({
                 "room_id": r.room_id(),
                 "pubsub_topic": r.pubsub_topic(),
@@ -1055,25 +1138,19 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
         }
 
         "verified_peers" => {
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(json!(r.verified_peers()))
         }
 
         "peer_allow_direct" => {
             let peer = req_str(a, "peer_id")?;
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(Value::Bool(r.peer_allow_direct(peer)))
         }
 
         "peer_delegation" => {
             let peer = req_str(a, "peer_id")?;
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(match r.peer_delegation(peer) {
                 Some(d) => d.to_value(),
                 None => Value::Null,
@@ -1082,9 +1159,7 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
 
         "peer_public_keys" => {
             let peer = req_str(a, "peer_id")?;
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(match r.peer_public_keys(peer) {
                 Some(pk) => to_val_json(&pk).unwrap_or(Value::Null),
                 None => Value::Null,
@@ -1093,19 +1168,15 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
 
         "peer_transport" => {
             let peer = req_str(a, "peer_id")?;
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(match r.peer_transport(peer) {
-                Some(t) => Value::String(t.to_string()),
+                Some(t) => vs(t),
                 None => Value::Null,
             })
         }
 
         "drain_pending_commands" => {
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room_mut(h, a)?;
             Ok(parse_cmd_list(r.drain_pending_commands()))
         }
 
@@ -1114,9 +1185,7 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
             let to = req_str(a, "to")?.to_string();
             let payload: Value =
                 serde_json::from_str(req_str(a, "payload_json")?).map_err(d_json)?;
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room_mut(h, a)?;
             let cmds = r
                 .send_json_to(now_ms, rng, &to, payload)
                 .map_err(|e| core_peer_err(e, &to))?;
@@ -1127,9 +1196,7 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
             let now_ms = req_u64(a, "now_ms")?;
             let to = req_str(a, "to")?.to_string();
             let data = req_bytes(a, "data")?;
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room_mut(h, a)?;
             let cmds = r
                 .send_binary_to(now_ms, rng, &to, &data)
                 .map_err(|e| core_peer_err(e, &to))?;
@@ -1137,25 +1204,19 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
         }
 
         "revocations_json" => {
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(Value::String(r.revocations_json()))
         }
 
         "self_delegation_usable" => {
             let now_ms = req_u64(a, "now_ms")?;
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(Value::Bool(r.self_delegation_usable(now_ms)))
         }
 
         "pin_root" => {
             let hex = req_str(a, "root_fp_hex")?.to_string();
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room_mut(h, a)?;
             r.pin_root(&hex).map_err(d_core)?;
             Ok(Value::Null)
         }
@@ -1225,35 +1286,19 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
         "enable_media" => {
             let now_ms = req_u64(a, "now_ms")?;
             let enabled = req_bool(a, "enabled")?;
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
-            let cmds: Vec<Value> = r
-                .enable_media(now_ms, rng, enabled)
-                .into_iter()
-                .map(command_to_value)
-                .collect();
-            Ok(Value::Array(cmds))
+            let r = get_room_mut(h, a)?;
+            Ok(parse_cmd_list(r.enable_media(now_ms, rng, enabled)))
         }
 
         "media_enabled" => {
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(Value::Bool(r.media_enabled()))
         }
 
         "rotate_media_epoch" => {
             let now_ms = req_u64(a, "now_ms")?;
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
-            let cmds: Vec<Value> = r
-                .rotate_media_epoch(now_ms, rng)
-                .into_iter()
-                .map(command_to_value)
-                .collect();
-            Ok(Value::Array(cmds))
+            let r = get_room_mut(h, a)?;
+            Ok(parse_cmd_list(r.rotate_media_epoch(now_ms, rng)))
         }
 
         "send_media_signal" => {
@@ -1263,37 +1308,20 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
                 .get("payload")
                 .cloned()
                 .ok_or_else(|| "missing payload".to_string())?;
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
-            let cmds: Vec<Value> = r
-                .send_media_signal(now_ms, &to, &payload)
-                .into_iter()
-                .map(command_to_value)
-                .collect();
-            Ok(Value::Array(cmds))
+            let r = get_room_mut(h, a)?;
+            Ok(parse_cmd_list(r.send_media_signal(now_ms, &to, &payload)))
         }
 
         "outbound_media_key" => {
             let now_ms = req_u64(a, "now_ms")?;
-            let key = {
-                let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                    return Err(inv_handle("room"));
-                };
-                r.outbound_media_key(now_ms).map_err(d_core)?
-            };
+            let key = get_room_mut(h, a)?.outbound_media_key(now_ms).map_err(d_core)?;
             Ok(handle_json(h.insert(Handle::MediaEpochKey(key))))
         }
 
         "inbound_media_key" => {
             let now_ms = req_u64(a, "now_ms")?;
             let pid = req_str(a, "peer_id")?.to_string();
-            let key = {
-                let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                    return Err(inv_handle("room"));
-                };
-                r.inbound_media_key(&pid, now_ms)
-            };
+            let key = get_room(h, a)?.inbound_media_key(&pid, now_ms);
             Ok(match key {
                 Some(k) => handle_json(h.insert(Handle::MediaEpochKey(k))),
                 None => Value::Null,
@@ -1303,19 +1331,14 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
         "peer_media_rtc_policy" => {
             let now_ms = req_u64(a, "now_ms")?;
             let pid = req_str(a, "peer_id")?.to_string();
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
-            let p = r.peer_media_rtc_policy(&pid, now_ms);
+            let p = get_room(h, a)?.peer_media_rtc_policy(&pid, now_ms);
             Ok(json!({ "allowed": p.allowed, "relay_only": p.relay_only }))
         }
 
         "peer_safety_number" => {
             let now_ms = req_u64(a, "now_ms")?;
             let pid = req_str(a, "peer_id")?.to_string();
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(match r.peer_safety_number(&pid, now_ms) {
                 Some(groups) => json!(groups),
                 None => Value::Null,
@@ -1324,9 +1347,7 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
 
         "media_safety_number" => {
             let now_ms = req_u64(a, "now_ms")?;
-            let Some(Handle::Room(r)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room(h, a)?;
             Ok(match r.media_safety_number(now_ms) {
                 Some(groups) => json!(groups),
                 None => Value::Null,
@@ -1336,9 +1357,7 @@ fn dispatch_room(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededRng)
         "handle_input" => {
             let now_ms = req_u64(a, "now_ms")?;
             let input = parse_room_input(req_str(a, "input_json")?)?;
-            let Some(Handle::Room(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("room"));
-            };
+            let r = get_room_mut(h, a)?;
             let out_cmds = match input {
                 RoomInput::ImportRevocations { store_json } => r
                     .import_revocations(now_ms, rng, &store_json)
@@ -1986,9 +2005,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
 
         "poll_targets" => {
             let now_s = req_u64(a, "now_unix_s")?;
-            let Some(Handle::Mailbox(m)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
+            let m = get_mailbox(h, a)?;
             let targets: Vec<Value> = m
                 .poll_targets(now_s)
                 .into_iter()
@@ -2000,9 +2017,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
         "poll_targets_for" => {
             let endpoint_id = req_str(a, "endpoint_id")?;
             let now_s = req_u64(a, "now_unix_s")?;
-            let Some(Handle::Mailbox(m)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
+            let m = get_mailbox(h, a)?;
             let targets: Vec<Value> = m
                 .poll_targets_for(endpoint_id, now_s)
                 .into_iter()
@@ -2019,9 +2034,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
                 .iter()
                 .map(|(s, b)| (s.as_str(), b.as_slice()))
                 .collect();
-            let Some(Handle::Mailbox(m)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
+            let m = get_mailbox_mut(h, a)?;
             let msgs = m.ingest_polled(bucket, oldest, &refs);
             Ok(Value::Array(msgs))
         }
@@ -2035,9 +2048,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
                 .iter()
                 .map(|(s, b)| (s.as_str(), b.as_slice()))
                 .collect();
-            let Some(Handle::Mailbox(m)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
+            let m = get_mailbox_mut(h, a)?;
             let msgs = m.ingest_polled_for(endpoint_id, bucket, oldest, &refs);
             Ok(Value::Array(msgs))
         }
@@ -2051,9 +2062,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
                 .iter()
                 .map(|(s, b)| (s.as_str(), b.as_slice()))
                 .collect();
-            let Some(Handle::Mailbox(m)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
+            let m = get_mailbox_mut(h, a)?;
             let items = m
                 .ingest_polled_items_for(endpoint_id, bucket, oldest, &refs)
                 .into_iter()
@@ -2065,9 +2074,7 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
         "open_blob_in_bucket" => {
             let bucket = req_str(a, "bucket")?;
             let blob = req_bytes(a, "blob")?;
-            let Some(Handle::Mailbox(m)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
+            let m = get_mailbox(h, a)?;
             Ok(match m.open_blob_in_bucket(bucket, &blob) {
                 Some(v) => Value::String(serde_json::to_string(&v).unwrap_or_default()),
                 None => Value::Null,
@@ -2078,26 +2085,21 @@ fn dispatch_mailbox(h: &mut HandleTable, sub: &str, a: &Value, rng: &mut SeededR
             let endpoint_id = req_str(a, "endpoint_id")?;
             let bucket = req_str(a, "bucket")?;
             let seq = req_str(a, "seq")?;
-            let Some(Handle::Mailbox(m)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
-            m.set_cursor_for(endpoint_id, bucket, seq).map_err(d_core)?;
+            get_mailbox_mut(h, a)?
+                .set_cursor_for(endpoint_id, bucket, seq)
+                .map_err(d_core)?;
             Ok(Value::Null)
         }
 
-        "export_cursors" => {
-            let Some(Handle::Mailbox(m)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
-            Ok(Value::String(m.export_cursors_json().map_err(d_core)?))
-        }
+        "export_cursors" => Ok(Value::String(
+            get_mailbox(h, a)?.export_cursors_json().map_err(d_core)?,
+        )),
 
         "import_cursors" => {
             let cursors = req_str(a, "cursors_json")?;
-            let Some(Handle::Mailbox(m)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("mailbox"));
-            };
-            m.import_cursors_json(cursors).map_err(d_core)?;
+            get_mailbox_mut(h, a)?
+                .import_cursors_json(cursors)
+                .map_err(d_core)?;
             Ok(Value::Null)
         }
 
@@ -2183,10 +2185,7 @@ fn dispatch_sframe(h: &mut HandleTable, sub: &str, a: &Value) -> Result<Value, S
         }
 
         "sender_ratchet" => {
-            let Some(Handle::SFrameSender(s)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe sender"));
-            };
-            let kid = s.ratchet_forward().map_err(d_core)?;
+            let kid = get_sframe_sender_mut(h, a)?.ratchet_forward().map_err(d_core)?;
             Ok(Value::String(format_u64_hex(kid)))
         }
 
@@ -2194,17 +2193,14 @@ fn dispatch_sframe(h: &mut HandleTable, sub: &str, a: &Value) -> Result<Value, S
             let frame = req_bytes(a, "frame")?;
             let meta = req_bytes(a, "metadata")?;
             let prefix = req_u32(a, "unencrypted_prefix_bytes")? as usize;
-            let Some(Handle::SFrameSender(s)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe sender"));
-            };
-            let out = s.seal(&frame, &meta, prefix).map_err(d_core)?;
+            let out = get_sframe_sender_mut(h, a)?
+                .seal(&frame, &meta, prefix)
+                .map_err(d_core)?;
             Ok(b64(&out))
         }
 
         "sender_info" => {
-            let Some(Handle::SFrameSender(s)) = h.items.get(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe sender"));
-            };
+            let s = get_sframe_sender(h, a)?;
             Ok(json!({
                 "active": s.is_active(),
                 "kid_hex": s.current_kid().map(format_u64_hex),
@@ -2214,10 +2210,7 @@ fn dispatch_sframe(h: &mut HandleTable, sub: &str, a: &Value) -> Result<Value, S
         }
 
         "sender_clear" => {
-            let Some(Handle::SFrameSender(s)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe sender"));
-            };
-            s.clear();
+            get_sframe_sender_mut(h, a)?.clear();
             Ok(Value::Null)
         }
 
@@ -2253,28 +2246,19 @@ fn dispatch_sframe(h: &mut HandleTable, sub: &str, a: &Value) -> Result<Value, S
             let frame = req_bytes(a, "frame")?;
             let meta = req_bytes(a, "metadata")?;
             let prefix = req_u32(a, "unencrypted_prefix_bytes")? as usize;
-            let Some(Handle::SFrameReceiver(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe receiver"));
-            };
-            Ok(match r.open(now_ms, &frame, &meta, prefix) {
+            Ok(match get_sframe_receiver_mut(h, a)?.open(now_ms, &frame, &meta, prefix) {
                 Some(pt) => b64(&pt),
                 None => Value::Null,
             })
         }
 
         "receiver_purge_prior" => {
-            let Some(Handle::SFrameReceiver(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe receiver"));
-            };
-            r.purge_prior_epochs();
+            get_sframe_receiver_mut(h, a)?.purge_prior_epochs();
             Ok(Value::Null)
         }
 
         "receiver_clear" => {
-            let Some(Handle::SFrameReceiver(r)) = h.items.get_mut(&req_u32(a, "handle")?) else {
-                return Err(inv_handle("sframe receiver"));
-            };
-            r.clear();
+            get_sframe_receiver_mut(h, a)?.clear();
             Ok(Value::Null)
         }
 
@@ -2355,23 +2339,13 @@ fn dispatch_blob(sub: &str, a: &Value, rng: &mut SeededRng) -> Result<Value, Str
         }
 
         "merkle_root" => {
-            let list: Vec<String> =
-                serde_json::from_str(req_str(a, "leaves_json")?).map_err(d_json)?;
-            let leaves: Result<Vec<Vec<u8>>, _> = list
-                .into_iter()
-                .map(|s| STANDARD.decode(s).map_err(d_b64))
-                .collect();
-            Ok(b64(&merkle_root(&leaves?)))
+            let leaves = decode_b64_leaves(req_str(a, "leaves_json")?)?;
+            Ok(b64(&merkle_root(&leaves)))
         }
 
         "merkle_proof" => {
-            let list: Vec<String> =
-                serde_json::from_str(req_str(a, "leaves_json")?).map_err(d_json)?;
-            let leaves: Result<Vec<Vec<u8>>, _> = list
-                .into_iter()
-                .map(|s| STANDARD.decode(s).map_err(d_b64))
-                .collect();
-            let proof = merkle_proof(&leaves?, req_u32(a, "index")? as usize)
+            let leaves = decode_b64_leaves(req_str(a, "leaves_json")?)?;
+            let proof = merkle_proof(&leaves, req_u32(a, "index")? as usize)
                 .map_err(d_core)?;
             Ok(b64(&encode_merkle_proof(&proof).map_err(d_core)?))
         }
