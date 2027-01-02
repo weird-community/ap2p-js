@@ -301,3 +301,97 @@ test("mailbox cursors, replay gap, shared origin token provider, and turn provid
   cfg.dispose();
   await new Promise((res) => server.close(res));
 });
+
+test("direct trust withdraw and regrant emits peer_transport_changed on both roles", async () => {
+  const offerSdp = "v=0\r\no=- 1 1 IN IP4 198.51.100.1\r\ns=-\r\nt=0 0\r\na=ice-ufrag:aaaa\r\na=ice-pwd:aaaaaaaaaaaaaaaaaaaaaa\r\na=fingerprint:sha-256 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F\r\na=setup:actpass\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 198.51.100.1\r\na=candidate:1 1 udp 2122260223 198.51.100.1 54321 typ host\r\n";
+  const ansSdp = "v=0\r\no=- 2 1 IN IP4 198.51.100.2\r\ns=-\r\nt=0 0\r\na=ice-ufrag:bbbb\r\na=ice-pwd:bbbbbbbbbbbbbbbbbbbbbb\r\na=fingerprint:sha-256 20:21:22:23:24:25:26:27:28:29:2A:2B:2C:2D:2E:2F:30:31:32:33:34:35:36:37:38:39:3A:3B:3C:3D:3E:3F\r\na=setup:active\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 198.51.100.2\r\na=candidate:1 1 udp 2122260223 198.51.100.2 54322 typ host\r\n";
+  const relay = await startMockRelay(() => null);
+  const cfg = new NamespaceConfig("org.example.js-retrust/v1");
+  try {
+    for (const xIsOfferer of [true, false]) {
+      const sec = RoomSecret.generate();
+      const idX = xIsOfferer ? "0000000000000000000000000000001a" : "0000000000000000000000000000002b";
+      const idY = xIsOfferer ? "0000000000000000000000000000002b" : "0000000000000000000000000000001a";
+      const hub = new Map();
+      const mkFactory = (owner) => ({ peerId: remote }) => {
+        const entry = { closed: false, cb: {}, paired: null };
+        hub.set(`${owner}->${remote}`, entry);
+        return {
+          onLocalOffer: (fn) => { entry.cb.onLocalOffer = fn; },
+          onLocalAnswer: (fn) => { entry.cb.onLocalAnswer = fn; },
+          onLocalIceCandidate: (fn) => { entry.cb.onLocalIceCandidate = fn; },
+          onDcOpen: (fn) => { entry.cb.onDcOpen = fn; },
+          onDcClosed: (fn) => { entry.cb.onDcClosed = fn; },
+          onDcText: (fn) => { entry.cb.onDcText = fn; },
+          onDcBinary: (fn) => { entry.cb.onDcBinary = fn; },
+          createOffer: () => queueMicrotask(() => { if (!entry.closed) entry.cb.onLocalOffer?.(offerSdp); }),
+          createAnswer: () => queueMicrotask(() => {
+            if (entry.closed) return;
+            const peer = hub.get(`${remote}->${owner}`) ?? null;
+            if (peer && !peer.closed) {
+              entry.paired = peer;
+              peer.paired = entry;
+            }
+            entry.cb.onLocalAnswer?.(ansSdp);
+            setTimeout(() => {
+              if (entry.closed) return;
+              entry.cb.onDcOpen?.();
+              if (peer && hub.get(`${remote}->${owner}`) === peer && !peer.closed) peer.cb.onDcOpen?.();
+            }, 20);
+          }),
+          setRemoteAnswer: () => {},
+          addIceCandidate: () => {},
+          sendText: () => {},
+          sendBinary: () => {},
+          close: () => {
+            if (entry.closed) return;
+            entry.closed = true;
+            if (hub.get(`${owner}->${remote}`) === entry) hub.delete(`${owner}->${remote}`);
+            const peer = entry.paired;
+            entry.paired = null;
+            if (peer && !peer.closed) {
+              setTimeout(() => {
+                if (hub.get(`${remote}->${owner}`) === peer && !peer.closed) peer.cb.onDcClosed?.();
+              }, 5);
+            }
+          },
+        };
+      };
+      const xEvs = [];
+      const yEvs = [];
+      const rX = await Room.connect({
+        wsUrl: relay.url, config: cfg, secret: sec, peerId: idX,
+        ipPrivacy: "trusted_direct", hasTurnServers: false, rtcFactory: mkFactory(idX), allowsDirect: () => true,
+      });
+      rX.on((e) => { if (e.type === "peer_transport_changed" && e.peerId === idY) xEvs.push(e.transport); });
+      const rY = await Room.connect({
+        wsUrl: relay.url, config: cfg, secret: sec, peerId: idY,
+        ipPrivacy: "trusted_direct", hasTurnServers: false, rtcFactory: mkFactory(idY), allowsDirect: () => true,
+      });
+      rY.on((e) => { if (e.type === "peer_transport_changed" && e.peerId === idX) yEvs.push(e.transport); });
+      const waitSeq = async (arr, want) => {
+        const dl = Date.now() + 4000;
+        while (arr.length < want.length && Date.now() < dl) await new Promise((r) => setTimeout(r, 20));
+        assert.deepEqual(arr, want);
+      };
+      await waitSeq(xEvs, ["signaling", "direct_rtc"]);
+      await waitSeq(yEvs, ["signaling", "direct_rtc"]);
+
+      rX.setPeerDirectTrust(idY, false);
+      await waitSeq(xEvs, ["signaling", "direct_rtc", "signaling"]);
+      await waitSeq(yEvs, ["signaling", "direct_rtc", "signaling"]);
+
+      await new Promise((r) => setTimeout(r, 700));
+      rX.setPeerDirectTrust(idY, true);
+      await waitSeq(xEvs, ["signaling", "direct_rtc", "signaling", "direct_rtc"]);
+      await waitSeq(yEvs, ["signaling", "direct_rtc", "signaling", "direct_rtc"]);
+
+      rX.close();
+      rY.close();
+      sec.dispose();
+    }
+  } finally {
+    cfg.dispose();
+    await relay.close();
+  }
+});

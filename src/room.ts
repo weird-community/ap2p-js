@@ -1427,6 +1427,7 @@ export class Room implements AsyncIterable<RoomEvent> {
           this.peers.delete(pid);
           a.close();
         }
+        this.refreshPeerTransport(pid);
         break;
       }
       case "emit_peer_verified": {
